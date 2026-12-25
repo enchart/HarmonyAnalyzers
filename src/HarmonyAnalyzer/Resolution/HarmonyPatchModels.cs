@@ -74,140 +74,89 @@ internal sealed class MergedPatchSpec
     }
 }
 
-internal sealed class ResolvedPatchTarget
+internal sealed class ResolvedPatchTarget(
+    TargetResolutionStatus status,
+    ITypeSymbol? targetType,
+    bool isUnboundGenericTarget,
+    IMethodSymbol? method,
+    IPropertySymbol? property,
+    HarmonyMethodType methodType,
+    string memberDisplayName,
+    bool isOverloaded)
 {
-    public ResolvedPatchTarget(
-        TargetResolutionStatus status,
-        ITypeSymbol? targetType,
-        bool isUnboundGenericTarget,
-        IMethodSymbol? method,
-        IPropertySymbol? property,
-        HarmonyMethodType methodType,
-        string memberDisplayName,
-        bool isOverloaded)
-    {
-        Status = status;
-        TargetType = targetType;
-        IsUnboundGenericTarget = isUnboundGenericTarget;
-        Method = method;
-        Property = property;
-        MethodType = methodType;
-        MemberDisplayName = memberDisplayName;
-        IsOverloaded = isOverloaded;
-    }
-
-    public TargetResolutionStatus Status { get; }
-    public ITypeSymbol? TargetType { get; }
-    public bool IsUnboundGenericTarget { get; }
-    public IMethodSymbol? Method { get; }
-    public IPropertySymbol? Property { get; }
-    public HarmonyMethodType MethodType { get; }
-    public string MemberDisplayName { get; }
-    public bool IsOverloaded { get; }
+    public TargetResolutionStatus Status { get; } = status;
+    public ITypeSymbol? TargetType { get; } = targetType;
+    public bool IsUnboundGenericTarget { get; } = isUnboundGenericTarget;
+    public IMethodSymbol? Method { get; } = method;
+    public IPropertySymbol? Property { get; } = property;
+    public HarmonyMethodType MethodType { get; } = methodType;
+    public string MemberDisplayName { get; } = memberDisplayName;
+    public bool IsOverloaded { get; } = isOverloaded;
 }
 
-internal sealed class HarmonyPatchMethodInfo
+internal sealed class HarmonyPatchMethodInfo(
+    IMethodSymbol method,
+    PatchKind kind,
+    bool hasExplicitPatchKindAttribute,
+    bool hasMethodLevelHarmonyPatch,
+    bool shouldSkipAllValidation,
+    bool shouldSkipTargetValidation,
+    bool isDynamicOrUnsupported,
+    MergedPatchSpec spec,
+    ResolvedPatchTarget target)
 {
-    public HarmonyPatchMethodInfo(
-        IMethodSymbol method,
-        PatchKind kind,
-        bool hasExplicitPatchKindAttribute,
-        bool hasMethodLevelHarmonyPatch,
-        bool shouldSkipAllValidation,
-        bool shouldSkipTargetValidation,
-        bool isDynamicOrUnsupported,
-        MergedPatchSpec spec,
-        ResolvedPatchTarget target)
-    {
-        Method = method;
-        Kind = kind;
-        HasExplicitPatchKindAttribute = hasExplicitPatchKindAttribute;
-        HasMethodLevelHarmonyPatch = hasMethodLevelHarmonyPatch;
-        ShouldSkipAllValidation = shouldSkipAllValidation;
-        ShouldSkipTargetValidation = shouldSkipTargetValidation;
-        IsDynamicOrUnsupported = isDynamicOrUnsupported;
-        Spec = spec;
-        Target = target;
-    }
-
-    public IMethodSymbol Method { get; }
-    public PatchKind Kind { get; }
-    public bool HasExplicitPatchKindAttribute { get; }
-    public bool HasMethodLevelHarmonyPatch { get; }
-    public bool ShouldSkipAllValidation { get; }
-    public bool ShouldSkipTargetValidation { get; }
-    public bool IsDynamicOrUnsupported { get; }
-    public MergedPatchSpec Spec { get; }
-    public ResolvedPatchTarget Target { get; }
+    public IMethodSymbol Method { get; } = method;
+    public PatchKind Kind { get; } = kind;
+    public bool HasExplicitPatchKindAttribute { get; } = hasExplicitPatchKindAttribute;
+    public bool HasMethodLevelHarmonyPatch { get; } = hasMethodLevelHarmonyPatch;
+    public bool ShouldSkipAllValidation { get; } = shouldSkipAllValidation;
+    public bool ShouldSkipTargetValidation { get; } = shouldSkipTargetValidation;
+    public bool IsDynamicOrUnsupported { get; } = isDynamicOrUnsupported;
+    public MergedPatchSpec Spec { get; } = spec;
+    public ResolvedPatchTarget Target { get; } = target;
 }
 
-internal sealed class HarmonyClassPatchInfo
+internal sealed class HarmonyClassPatchInfo(
+    INamedTypeSymbol typeSymbol,
+    bool hasHarmonyPatchAttribute,
+    bool hasPrepareHook,
+    bool hasCleanupHook,
+    bool hasTargetMethodHook,
+    bool hasTargetMethodsHook,
+    bool hasOptionalOrUnknownAttribute,
+    bool shouldSkipAllValidation,
+    bool hasAnyPatchMemberForHarm008,
+    MergedPatchSpec classSpec,
+    ImmutableArray<HarmonyPatchMethodInfo> patchMethods,
+    ImmutableArray<string> categories)
 {
-    public HarmonyClassPatchInfo(
-        INamedTypeSymbol typeSymbol,
-        bool hasHarmonyPatchAttribute,
-        bool hasPrepareHook,
-        bool hasCleanupHook,
-        bool hasTargetMethodHook,
-        bool hasTargetMethodsHook,
-        bool hasOptionalOrUnknownAttribute,
-        bool shouldSkipAllValidation,
-        bool hasAnyPatchMemberForHarm008,
-        MergedPatchSpec classSpec,
-        ImmutableArray<HarmonyPatchMethodInfo> patchMethods,
-        ImmutableArray<string> categories)
-    {
-        TypeSymbol = typeSymbol;
-        HasHarmonyPatchAttribute = hasHarmonyPatchAttribute;
-        HasPrepareHook = hasPrepareHook;
-        HasCleanupHook = hasCleanupHook;
-        HasTargetMethodHook = hasTargetMethodHook;
-        HasTargetMethodsHook = hasTargetMethodsHook;
-        HasOptionalOrUnknownAttribute = hasOptionalOrUnknownAttribute;
-        ShouldSkipAllValidation = shouldSkipAllValidation;
-        HasAnyPatchMemberForHarm008 = hasAnyPatchMemberForHarm008;
-        ClassSpec = classSpec;
-        PatchMethods = patchMethods;
-        Categories = categories;
-    }
-
-    public INamedTypeSymbol TypeSymbol { get; }
-    public bool HasHarmonyPatchAttribute { get; }
-    public bool HasPrepareHook { get; }
-    public bool HasCleanupHook { get; }
-    public bool HasTargetMethodHook { get; }
-    public bool HasTargetMethodsHook { get; }
-    public bool HasOptionalOrUnknownAttribute { get; }
+    public INamedTypeSymbol TypeSymbol { get; } = typeSymbol;
+    public bool HasHarmonyPatchAttribute { get; } = hasHarmonyPatchAttribute;
+    public bool HasPrepareHook { get; } = hasPrepareHook;
+    public bool HasCleanupHook { get; } = hasCleanupHook;
+    public bool HasTargetMethodHook { get; } = hasTargetMethodHook;
+    public bool HasTargetMethodsHook { get; } = hasTargetMethodsHook;
+    public bool HasOptionalOrUnknownAttribute { get; } = hasOptionalOrUnknownAttribute;
     public bool HasDynamicHooks => HasPrepareHook || HasCleanupHook || HasTargetMethodHook || HasTargetMethodsHook;
-    public bool ShouldSkipAllValidation { get; }
-    public bool HasAnyPatchMemberForHarm008 { get; }
-    public MergedPatchSpec ClassSpec { get; }
-    public ImmutableArray<HarmonyPatchMethodInfo> PatchMethods { get; }
-    public ImmutableArray<string> Categories { get; }
+    public bool ShouldSkipAllValidation { get; } = shouldSkipAllValidation;
+    public bool HasAnyPatchMemberForHarm008 { get; } = hasAnyPatchMemberForHarm008;
+    public MergedPatchSpec ClassSpec { get; } = classSpec;
+    public ImmutableArray<HarmonyPatchMethodInfo> PatchMethods { get; } = patchMethods;
+    public ImmutableArray<string> Categories { get; } = categories;
 }
 
-internal sealed class AvailableParameterCandidate
+internal sealed class AvailableParameterCandidate(
+    string name,
+    ITypeSymbol? type,
+    RefKind refKind,
+    string? fallbackTypeName,
+    string? fallbackNamespace,
+    string description)
 {
-    public AvailableParameterCandidate(
-        string name,
-        ITypeSymbol? type,
-        RefKind refKind,
-        string? fallbackTypeName,
-        string? fallbackNamespace,
-        string description)
-    {
-        Name = name;
-        Type = type;
-        RefKind = refKind;
-        FallbackTypeName = fallbackTypeName;
-        FallbackNamespace = fallbackNamespace;
-        Description = description;
-    }
-
-    public string Name { get; }
-    public ITypeSymbol? Type { get; }
-    public RefKind RefKind { get; }
-    public string? FallbackTypeName { get; }
-    public string? FallbackNamespace { get; }
-    public string Description { get; }
+    public string Name { get; } = name;
+    public ITypeSymbol? Type { get; } = type;
+    public RefKind RefKind { get; } = refKind;
+    public string? FallbackTypeName { get; } = fallbackTypeName;
+    public string? FallbackNamespace { get; } = fallbackNamespace;
+    public string Description { get; } = description;
 }

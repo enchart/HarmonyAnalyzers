@@ -41,7 +41,7 @@ public sealed class AddHarmonyParameterCodeFixProvider : CodeFixProvider
         if (paramList?.Parent is not MethodDeclarationSyntax methodDecl)
             return;
 
-        if (semanticModel.GetDeclaredSymbol(methodDecl, context.CancellationToken) is not IMethodSymbol methodSymbol)
+        if (semanticModel.GetDeclaredSymbol(methodDecl, context.CancellationToken) is not { } methodSymbol)
             return;
 
         var patchInfo = HarmonyPatchResolver.AnalyzePatchMethod(
@@ -116,22 +116,16 @@ public sealed class AddHarmonyParameterCodeFixProvider : CodeFixProvider
     private static string? GetRequiredNamespace(AvailableParameterCandidate candidate, SemanticModel semanticModel,
         int position)
     {
-        if (candidate.Type != null)
-        {
-            var ns = candidate.Type.ContainingNamespace;
-            if (ns == null || ns.IsGlobalNamespace)
-                return null;
-
-            var nsName = ns.ToDisplayString();
-            var minimal = candidate.Type.ToMinimalDisplayString(semanticModel, position);
-            // Only add a using if the minimal display string didn't already omit the namespace
-            if (minimal.StartsWith(nsName + ".", StringComparison.Ordinal))
-                return nsName;
-
+        if (candidate.Type == null)
+            return candidate.FallbackNamespace;
+        var ns = candidate.Type.ContainingNamespace;
+        if (ns == null || ns.IsGlobalNamespace)
             return null;
-        }
 
-        return candidate.FallbackNamespace;
+        var nsName = ns.ToDisplayString();
+        var minimal = candidate.Type.ToMinimalDisplayString(semanticModel, position);
+        // Only add a using if the minimal display string didn't already omit the namespace
+        return minimal.StartsWith(nsName + ".", StringComparison.Ordinal) ? nsName : null;
     }
 
     private static string StripNamespacePrefix(string typeDisplay, string? requiredNamespace)
@@ -173,16 +167,15 @@ public sealed class AddHarmonyParameterCodeFixProvider : CodeFixProvider
 
         var newRoot = root.ReplaceNode(paramList, updatedParamList);
 
-        if (!string.IsNullOrEmpty(requiredNamespace) && newRoot is CompilationUnitSyntax compilationUnit)
-        {
-            var endOfLine = newRoot.DescendantTrivia()
-                .FirstOrDefault(static t => t.IsKind(SyntaxKind.EndOfLineTrivia));
-            if (endOfLine.RawKind == 0)
-                endOfLine = SyntaxFactory.CarriageReturnLineFeed;
+        if (string.IsNullOrEmpty(requiredNamespace) || newRoot is not CompilationUnitSyntax compilationUnit)
+            return document.WithSyntaxRoot(newRoot);
 
-            newRoot = AddHarmonyPatchAttributeCodeFixProvider.EnsureUsing(compilationUnit, requiredNamespace!,
-                endOfLine);
-        }
+        var endOfLine = newRoot.DescendantTrivia()
+            .FirstOrDefault(static t => t.IsKind(SyntaxKind.EndOfLineTrivia));
+        if (endOfLine.RawKind == 0)
+            endOfLine = SyntaxFactory.CarriageReturnLineFeed;
+
+        newRoot = AddHarmonyPatchAttributeCodeFixProvider.EnsureUsing(compilationUnit, requiredNamespace!, endOfLine);
 
         return document.WithSyntaxRoot(newRoot);
     }

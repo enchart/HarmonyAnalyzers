@@ -3,16 +3,11 @@ using HarmonyAnalyzer.Resolution;
 
 namespace HarmonyAnalyzer.Generator;
 
-internal sealed class CompilationContextModel : IEquatable<CompilationContextModel>
+internal sealed class CompilationContextModel(bool hasHarmony, bool hasPatchCategory)
+    : IEquatable<CompilationContextModel>
 {
-    public CompilationContextModel(bool hasHarmony, bool hasPatchCategory)
-    {
-        HasHarmony = hasHarmony;
-        HasPatchCategory = hasPatchCategory;
-    }
-
-    public bool HasHarmony { get; }
-    public bool HasPatchCategory { get; }
+    public bool HasHarmony { get; } = hasHarmony;
+    public bool HasPatchCategory { get; } = hasPatchCategory;
 
     public bool Equals(CompilationContextModel? other)
     {
@@ -36,24 +31,17 @@ internal sealed class CompilationContextModel : IEquatable<CompilationContextMod
     }
 }
 
-internal sealed class HarmonyMethodMetaModel : IEquatable<HarmonyMethodMetaModel>
+internal sealed class HarmonyMethodMetaModel(
+    bool hasPriority,
+    int priority,
+    EquatableArray<string> before,
+    EquatableArray<string> after)
+    : IEquatable<HarmonyMethodMetaModel>
 {
-    public HarmonyMethodMetaModel(
-        bool hasPriority,
-        int priority,
-        EquatableArray<string> before,
-        EquatableArray<string> after)
-    {
-        HasPriority = hasPriority;
-        Priority = priority;
-        Before = before;
-        After = after;
-    }
-
-    public bool HasPriority { get; }
-    public int Priority { get; }
-    public EquatableArray<string> Before { get; }
-    public EquatableArray<string> After { get; }
+    public bool HasPriority { get; } = hasPriority;
+    public int Priority { get; } = priority;
+    public EquatableArray<string> Before { get; } = before;
+    public EquatableArray<string> After { get; } = after;
 
     public bool HasAnyMetadata => HasPriority || !Before.IsEmpty || !After.IsEmpty;
 
@@ -86,18 +74,12 @@ internal sealed class HarmonyMethodMetaModel : IEquatable<HarmonyMethodMetaModel
     }
 }
 
-internal sealed class ReflectionTypeRef : IEquatable<ReflectionTypeRef>
+internal sealed class ReflectionTypeRef(string baseTypeDisplay, bool isByRef, bool isPointer)
+    : IEquatable<ReflectionTypeRef>
 {
-    public ReflectionTypeRef(string baseTypeDisplay, bool isByRef, bool isPointer)
-    {
-        BaseTypeDisplay = baseTypeDisplay;
-        IsByRef = isByRef;
-        IsPointer = isPointer;
-    }
-
-    public string BaseTypeDisplay { get; }
-    public bool IsByRef { get; }
-    public bool IsPointer { get; }
+    public string BaseTypeDisplay { get; } = baseTypeDisplay;
+    public bool IsByRef { get; } = isByRef;
+    public bool IsPointer { get; } = isPointer;
 
     public bool Equals(ReflectionTypeRef? other)
     {
@@ -126,27 +108,71 @@ internal sealed class ReflectionTypeRef : IEquatable<ReflectionTypeRef>
     }
 }
 
-internal sealed class PatchMethodRefModel : IEquatable<PatchMethodRefModel>
+internal sealed class PartialTypeHeaderModel(
+    string accessibility,
+    bool isStatic,
+    bool isReadOnly,
+    bool isRef,
+    string typeKeyword,
+    string name)
+    : IEquatable<PartialTypeHeaderModel>
 {
-    public PatchMethodRefModel(
-        PatchKind kind,
-        string methodName,
-        bool useNameof,
-        EquatableArray<ReflectionTypeRef> parameterTypes,
-        HarmonyMethodMetaModel metadata)
+    public string Accessibility { get; } = accessibility;
+    public bool IsStatic { get; } = isStatic;
+    public bool IsReadOnly { get; } = isReadOnly;
+    public bool IsRef { get; } = isRef;
+    public string TypeKeyword { get; } = typeKeyword;
+    public string Name { get; } = name;
+
+    public bool Equals(PartialTypeHeaderModel? other)
     {
-        Kind = kind;
-        MethodName = methodName;
-        UseNameof = useNameof;
-        ParameterTypes = parameterTypes;
-        Metadata = metadata;
+        if (other is null)
+            return false;
+
+        return string.Equals(Accessibility, other.Accessibility, StringComparison.Ordinal) &&
+               IsStatic == other.IsStatic &&
+               IsReadOnly == other.IsReadOnly &&
+               IsRef == other.IsRef &&
+               string.Equals(TypeKeyword, other.TypeKeyword, StringComparison.Ordinal) &&
+               string.Equals(Name, other.Name, StringComparison.Ordinal);
     }
 
-    public PatchKind Kind { get; }
-    public string MethodName { get; }
-    public bool UseNameof { get; }
-    public EquatableArray<ReflectionTypeRef> ParameterTypes { get; }
-    public HarmonyMethodMetaModel Metadata { get; }
+    public override bool Equals(object? obj)
+    {
+        return Equals(obj as PartialTypeHeaderModel);
+    }
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(Accessibility);
+            hash = (hash * 397) ^ IsStatic.GetHashCode();
+            hash = (hash * 397) ^ IsReadOnly.GetHashCode();
+            hash = (hash * 397) ^ IsRef.GetHashCode();
+            hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(TypeKeyword);
+            hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(Name);
+            return hash;
+        }
+    }
+}
+
+internal sealed class PatchMethodRefModel(
+    PatchKind kind,
+    string methodName,
+    bool canBeReferencedByName,
+    bool isAccessibleFromGeneratedClass,
+    EquatableArray<ReflectionTypeRef> parameterTypes,
+    HarmonyMethodMetaModel metadata)
+    : IEquatable<PatchMethodRefModel>
+{
+    public PatchKind Kind { get; } = kind;
+    public string MethodName { get; } = methodName;
+    public bool CanBeReferencedByName { get; } = canBeReferencedByName;
+    public bool IsAccessibleFromGeneratedClass { get; } = isAccessibleFromGeneratedClass;
+    public bool UseNameofFromGeneratedClass => CanBeReferencedByName && IsAccessibleFromGeneratedClass;
+    public EquatableArray<ReflectionTypeRef> ParameterTypes { get; } = parameterTypes;
+    public HarmonyMethodMetaModel Metadata { get; } = metadata;
 
     public bool Equals(PatchMethodRefModel? other)
     {
@@ -155,7 +181,8 @@ internal sealed class PatchMethodRefModel : IEquatable<PatchMethodRefModel>
 
         return Kind == other.Kind &&
                string.Equals(MethodName, other.MethodName, StringComparison.Ordinal) &&
-               UseNameof == other.UseNameof &&
+               CanBeReferencedByName == other.CanBeReferencedByName &&
+               IsAccessibleFromGeneratedClass == other.IsAccessibleFromGeneratedClass &&
                ParameterTypes.Equals(other.ParameterTypes) &&
                Metadata.Equals(other.Metadata);
     }
@@ -171,7 +198,8 @@ internal sealed class PatchMethodRefModel : IEquatable<PatchMethodRefModel>
         {
             var hash = (int)Kind;
             hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(MethodName);
-            hash = (hash * 397) ^ UseNameof.GetHashCode();
+            hash = (hash * 397) ^ CanBeReferencedByName.GetHashCode();
+            hash = (hash * 397) ^ IsAccessibleFromGeneratedClass.GetHashCode();
             hash = (hash * 397) ^ ParameterTypes.GetHashCode();
             hash = (hash * 397) ^ Metadata.GetHashCode();
             return hash;
@@ -179,45 +207,31 @@ internal sealed class PatchMethodRefModel : IEquatable<PatchMethodRefModel>
     }
 }
 
-internal sealed class StaticPatchGroupModel : IEquatable<StaticPatchGroupModel>
+internal sealed class StaticPatchGroupModel(
+    string targetTypeDisplay,
+    string memberName,
+    HarmonyMethodType methodType,
+    bool isIndexer,
+    bool useNameofForMember,
+    bool includeParameterTypes,
+    EquatableArray<ReflectionTypeRef> targetParameterTypes,
+    PatchMethodRefModel? prefix,
+    PatchMethodRefModel? postfix,
+    PatchMethodRefModel? transpiler,
+    PatchMethodRefModel? finalizer)
+    : IEquatable<StaticPatchGroupModel>
 {
-    public StaticPatchGroupModel(
-        string targetTypeDisplay,
-        string memberName,
-        HarmonyMethodType methodType,
-        bool isIndexer,
-        bool useNameofForMember,
-        bool includeParameterTypes,
-        EquatableArray<ReflectionTypeRef> targetParameterTypes,
-        PatchMethodRefModel? prefix,
-        PatchMethodRefModel? postfix,
-        PatchMethodRefModel? transpiler,
-        PatchMethodRefModel? finalizer)
-    {
-        TargetTypeDisplay = targetTypeDisplay;
-        MemberName = memberName;
-        MethodType = methodType;
-        IsIndexer = isIndexer;
-        UseNameofForMember = useNameofForMember;
-        IncludeParameterTypes = includeParameterTypes;
-        TargetParameterTypes = targetParameterTypes;
-        Prefix = prefix;
-        Postfix = postfix;
-        Transpiler = transpiler;
-        Finalizer = finalizer;
-    }
-
-    public string TargetTypeDisplay { get; }
-    public string MemberName { get; }
-    public HarmonyMethodType MethodType { get; }
-    public bool IsIndexer { get; }
-    public bool UseNameofForMember { get; }
-    public bool IncludeParameterTypes { get; }
-    public EquatableArray<ReflectionTypeRef> TargetParameterTypes { get; }
-    public PatchMethodRefModel? Prefix { get; }
-    public PatchMethodRefModel? Postfix { get; }
-    public PatchMethodRefModel? Transpiler { get; }
-    public PatchMethodRefModel? Finalizer { get; }
+    public string TargetTypeDisplay { get; } = targetTypeDisplay;
+    public string MemberName { get; } = memberName;
+    public HarmonyMethodType MethodType { get; } = methodType;
+    public bool IsIndexer { get; } = isIndexer;
+    public bool UseNameofForMember { get; } = useNameofForMember;
+    public bool IncludeParameterTypes { get; } = includeParameterTypes;
+    public EquatableArray<ReflectionTypeRef> TargetParameterTypes { get; } = targetParameterTypes;
+    public PatchMethodRefModel? Prefix { get; } = prefix;
+    public PatchMethodRefModel? Postfix { get; } = postfix;
+    public PatchMethodRefModel? Transpiler { get; } = transpiler;
+    public PatchMethodRefModel? Finalizer { get; } = finalizer;
 
     public bool Equals(StaticPatchGroupModel? other)
     {
@@ -266,37 +280,32 @@ internal enum PatchClassEmissionKind
 {
     Skip = 0,
     Static = 1,
-    DynamicDirect = 2,
-    DynamicNestedReflection = 3
+    StaticPartialHelper = 2,
+    DynamicDirect = 3,
+    DynamicNestedReflection = 4
 }
 
-internal sealed class PatchClassModel : IEquatable<PatchClassModel>
+internal sealed class PatchClassModel(
+    string fullMetadataName,
+    string fullyQualifiedName,
+    string containingNamespace,
+    PatchClassEmissionKind emissionKind,
+    string? accessibleAncestorQualifiedName,
+    EquatableArray<string> nestedTypeMetadataNames,
+    EquatableArray<PartialTypeHeaderModel> partialTypeHierarchy,
+    EquatableArray<string> categories,
+    EquatableArray<StaticPatchGroupModel> staticGroups)
+    : IEquatable<PatchClassModel>
 {
-    public PatchClassModel(
-        string fullMetadataName,
-        string fullyQualifiedName,
-        PatchClassEmissionKind emissionKind,
-        string? accessibleAncestorQualifiedName,
-        EquatableArray<string> nestedTypeMetadataNames,
-        EquatableArray<string> categories,
-        EquatableArray<StaticPatchGroupModel> staticGroups)
-    {
-        FullMetadataName = fullMetadataName;
-        FullyQualifiedName = fullyQualifiedName;
-        EmissionKind = emissionKind;
-        AccessibleAncestorQualifiedName = accessibleAncestorQualifiedName;
-        NestedTypeMetadataNames = nestedTypeMetadataNames;
-        Categories = categories;
-        StaticGroups = staticGroups;
-    }
-
-    public string FullMetadataName { get; }
-    public string FullyQualifiedName { get; }
-    public PatchClassEmissionKind EmissionKind { get; }
-    public string? AccessibleAncestorQualifiedName { get; }
-    public EquatableArray<string> NestedTypeMetadataNames { get; }
-    public EquatableArray<string> Categories { get; }
-    public EquatableArray<StaticPatchGroupModel> StaticGroups { get; }
+    public string FullMetadataName { get; } = fullMetadataName;
+    public string FullyQualifiedName { get; } = fullyQualifiedName;
+    public string ContainingNamespace { get; } = containingNamespace;
+    public PatchClassEmissionKind EmissionKind { get; } = emissionKind;
+    public string? AccessibleAncestorQualifiedName { get; } = accessibleAncestorQualifiedName;
+    public EquatableArray<string> NestedTypeMetadataNames { get; } = nestedTypeMetadataNames;
+    public EquatableArray<PartialTypeHeaderModel> PartialTypeHierarchy { get; } = partialTypeHierarchy;
+    public EquatableArray<string> Categories { get; } = categories;
+    public EquatableArray<StaticPatchGroupModel> StaticGroups { get; } = staticGroups;
 
     public bool Equals(PatchClassModel? other)
     {
@@ -305,10 +314,12 @@ internal sealed class PatchClassModel : IEquatable<PatchClassModel>
 
         return string.Equals(FullMetadataName, other.FullMetadataName, StringComparison.Ordinal) &&
                string.Equals(FullyQualifiedName, other.FullyQualifiedName, StringComparison.Ordinal) &&
+               string.Equals(ContainingNamespace, other.ContainingNamespace, StringComparison.Ordinal) &&
                EmissionKind == other.EmissionKind &&
                string.Equals(AccessibleAncestorQualifiedName, other.AccessibleAncestorQualifiedName,
                    StringComparison.Ordinal) &&
                NestedTypeMetadataNames.Equals(other.NestedTypeMetadataNames) &&
+               PartialTypeHierarchy.Equals(other.PartialTypeHierarchy) &&
                Categories.Equals(other.Categories) &&
                StaticGroups.Equals(other.StaticGroups);
     }
@@ -324,11 +335,13 @@ internal sealed class PatchClassModel : IEquatable<PatchClassModel>
         {
             var hash = StringComparer.Ordinal.GetHashCode(FullMetadataName);
             hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(FullyQualifiedName);
+            hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(ContainingNamespace);
             hash = (hash * 397) ^ (int)EmissionKind;
             hash = (hash * 397) ^ (AccessibleAncestorQualifiedName != null
                 ? StringComparer.Ordinal.GetHashCode(AccessibleAncestorQualifiedName)
                 : 0);
             hash = (hash * 397) ^ NestedTypeMetadataNames.GetHashCode();
+            hash = (hash * 397) ^ PartialTypeHierarchy.GetHashCode();
             hash = (hash * 397) ^ Categories.GetHashCode();
             hash = (hash * 397) ^ StaticGroups.GetHashCode();
             return hash;

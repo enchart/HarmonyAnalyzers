@@ -52,10 +52,7 @@ public sealed class MakePatchMethodStaticCodeFixProvider : CodeFixProvider
         CancellationToken cancellationToken)
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root == null)
-            return document;
-
-        if (methodDecl.Modifiers.Any(SyntaxKind.StaticKeyword))
+        if (root == null || methodDecl.Modifiers.Any(SyntaxKind.StaticKeyword))
             return document;
 
         var staticToken = SyntaxFactory.Token(SyntaxKind.StaticKeyword)
@@ -65,10 +62,8 @@ public sealed class MakePatchMethodStaticCodeFixProvider : CodeFixProvider
         for (var i = 0; i < methodDecl.Modifiers.Count; i++)
         {
             var kind = methodDecl.Modifiers[i].Kind();
-            if (kind == SyntaxKind.PublicKeyword ||
-                kind == SyntaxKind.PrivateKeyword ||
-                kind == SyntaxKind.ProtectedKeyword ||
-                kind == SyntaxKind.InternalKeyword)
+            if (kind is SyntaxKind.PublicKeyword or SyntaxKind.PrivateKeyword or SyntaxKind.ProtectedKeyword
+                or SyntaxKind.InternalKeyword)
                 insertIndex = i + 1;
         }
 

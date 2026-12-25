@@ -27,7 +27,7 @@ public class AnalyzerValidationTests
                               """;
 
         var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
-        Assert.Contains(diags, d => d.Id == "HARM001" && d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains(diags, d => d is { Id: "HARM001", Severity: DiagnosticSeverity.Error });
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public class AnalyzerValidationTests
                                  """;
 
         var ambDiags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(ambiguous);
-        Assert.Contains(ambDiags, d => d.Id == "HARM002" && d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains(ambDiags, d => d is { Id: "HARM002", Severity: DiagnosticSeverity.Error });
 
         const string disambiguated = """
                                      using HarmonyLib;
@@ -127,7 +127,7 @@ public class AnalyzerValidationTests
                               """;
 
         var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
-        Assert.Contains(diags, d => d.Id == "HARM003" && d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains(diags, d => d is { Id: "HARM003", Severity: DiagnosticSeverity.Error });
     }
 
     [Fact]
@@ -370,7 +370,7 @@ public class AnalyzerValidationTests
                               """;
 
         var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
-        Assert.Contains(diags, d => d.Id == "HARM008" && d.Severity == DiagnosticSeverity.Warning);
+        Assert.Contains(diags, d => d is { Id: "HARM008", Severity: DiagnosticSeverity.Warning });
     }
 
     [Fact]
@@ -506,7 +506,6 @@ public class AnalyzerValidationTests
                               """;
 
         var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
-        Assert.DoesNotContain(diags,
-            d => d.Severity == DiagnosticSeverity.Error || d.Severity == DiagnosticSeverity.Warning);
+        Assert.DoesNotContain(diags, d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
     }
 }

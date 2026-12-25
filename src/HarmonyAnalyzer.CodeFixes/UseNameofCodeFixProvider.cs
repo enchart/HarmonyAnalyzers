@@ -85,21 +85,21 @@ public sealed class UseNameofCodeFixProvider : CodeFixProvider
         // Case 1: attribute is on a method
         var methodDecl = attrSyntax.FirstAncestorOrSelf<MethodDeclarationSyntax>();
         if (methodDecl != null)
-            if (semanticModel.GetDeclaredSymbol(methodDecl, cancellationToken) is IMethodSymbol methodSymbol)
+            if (semanticModel.GetDeclaredSymbol(methodDecl, cancellationToken) is { } methodSymbol)
                 return HarmonyPatchResolver.AnalyzePatchMethod(methodSymbol, compilation, cancellationToken);
 
         // Case 2: attribute is on a class
         var typeDecl = attrSyntax.FirstAncestorOrSelf<TypeDeclarationSyntax>();
-        if (typeDecl != null &&
-            semanticModel.GetDeclaredSymbol(typeDecl, cancellationToken) is INamedTypeSymbol typeSymbol)
-        {
-            var classInfo = HarmonyPatchResolver.AnalyzePatchClass(typeSymbol, compilation, cancellationToken);
-            foreach (var pm in classInfo.PatchMethods)
-                if (pm.Target.Status == TargetResolutionStatus.Resolved &&
-                    pm.Spec.MethodNameArgumentSyntax != null &&
-                    pm.Spec.MethodNameArgumentSyntax.Span.IntersectsWith(attrSyntax.Span))
-                    return pm;
-        }
+        if (typeDecl == null ||
+            semanticModel.GetDeclaredSymbol(typeDecl, cancellationToken) is not { } typeSymbol)
+            return null;
+
+        var classInfo = HarmonyPatchResolver.AnalyzePatchClass(typeSymbol, compilation, cancellationToken);
+        foreach (var pm in classInfo.PatchMethods)
+            if (pm.Target.Status == TargetResolutionStatus.Resolved &&
+                pm.Spec.MethodNameArgumentSyntax != null &&
+                pm.Spec.MethodNameArgumentSyntax.Span.IntersectsWith(attrSyntax.Span))
+                return pm;
 
         return null;
     }

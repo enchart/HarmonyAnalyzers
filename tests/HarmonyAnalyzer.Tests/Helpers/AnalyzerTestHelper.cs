@@ -23,13 +23,13 @@ public static class AnalyzerTestHelper
 
     private static ImmutableArray<MetadataReference> LoadDefaultReferences()
     {
-        List<MetadataReference> refs = new();
+        List<MetadataReference> refs = [];
         var trustedAssemblies = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
         if (!string.IsNullOrEmpty(trustedAssemblies))
-            foreach (var path in trustedAssemblies.Split(Path.PathSeparator))
-                refs.Add(MetadataReference.CreateFromFile(path));
+            refs.AddRange(trustedAssemblies.Split(Path.PathSeparator)
+                .Select(path => MetadataReference.CreateFromFile(path)));
 
-        return refs.ToImmutableArray();
+        return [.. refs];
     }
 
     public static CSharpCompilation CreateCompilation(
@@ -38,7 +38,7 @@ public static class AnalyzerTestHelper
         bool includePatchCategory = false,
         NullableContextOptions nullable = NullableContextOptions.Enable)
     {
-        List<SyntaxTree> trees = new();
+        List<SyntaxTree> trees = [];
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
 
         if (includeHarmonyStubs)
@@ -70,7 +70,7 @@ public static class AnalyzerTestHelper
         var analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(new HarmonyPatchAnalyzer());
         var withAnalyzers = compilation.WithAnalyzers(analyzers);
         var all = await withAnalyzers.GetAnalyzerDiagnosticsAsync(CancellationToken.None);
-        return all.Where(static d => d.Id.StartsWith("HARM", StringComparison.Ordinal)).ToImmutableArray();
+        return [.. all.Where(static d => d.Id.StartsWith("HARM", StringComparison.Ordinal))];
     }
 
     public static async Task<(ImmutableArray<CodeAction> Actions, string Source)> GetCodeActionsAsync(
@@ -93,15 +93,12 @@ public static class AnalyzerTestHelper
                              ?? throw new InvalidOperationException(
                                  $"Expected diagnostic '{diagnosticId}' not found. Actual: [{string.Join(", ", diags.Select(d => $"{d.Id}: {d.GetMessage()}"))}]");
 
-            List<CodeAction> actions = new();
-            CodeFixContext context = new(
-                document,
-                targetDiag,
-                (action, _) => actions.Add(action),
+            List<CodeAction> actions = [];
+            var context = new CodeFixContext(document, targetDiag, (action, _) => actions.Add(action),
                 CancellationToken.None);
 
             await provider.RegisterCodeFixesAsync(context);
-            return (actions.ToImmutableArray(), source);
+            return ([.. actions], source);
         }
     }
 
@@ -126,11 +123,8 @@ public static class AnalyzerTestHelper
                              ?? throw new InvalidOperationException(
                                  $"Expected diagnostic '{diagnosticId}' not found. Actual: [{string.Join(", ", diags.Select(d => $"{d.Id}: {d.GetMessage()}"))}]");
 
-            List<CodeAction> actions = new();
-            CodeFixContext context = new(
-                document,
-                targetDiag,
-                (action, _) => actions.Add(action),
+            List<CodeAction> actions = [];
+            var context = new CodeFixContext(document, targetDiag, (action, _) => actions.Add(action),
                 CancellationToken.None);
 
             await provider.RegisterCodeFixesAsync(context);
@@ -185,7 +179,7 @@ public static class AnalyzerTestHelper
         var generatedText = generatedTree?.ToString();
 
         var outputDiagnostics = outputCompilation.GetDiagnostics()
-            .Where(static d => d.Severity == DiagnosticSeverity.Error || d.Severity == DiagnosticSeverity.Warning)
+            .Where(static d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
             .ToImmutableArray();
 
         return (generatedText, generatorDiagnostics, outputDiagnostics);
@@ -195,18 +189,18 @@ public static class AnalyzerTestHelper
         string source,
         bool includePatchCategory)
     {
-        AdhocWorkspace workspace = new();
+        var workspace = new AdhocWorkspace();
         var projectId = ProjectId.CreateNewId();
         var version = VersionStamp.Create();
 
-        List<DocumentInfo> documents = new()
-        {
+        List<DocumentInfo> documents =
+        [
             DocumentInfo.Create(
                 DocumentId.CreateNewId(projectId),
                 "HarmonyStubs.cs",
                 loader: TextLoader.From(TextAndVersion.Create(SourceText.From(HarmonyStubs.CoreStubs), version)),
                 filePath: "HarmonyStubs.cs")
-        };
+        ];
 
         if (includePatchCategory)
             documents.Add(DocumentInfo.Create(

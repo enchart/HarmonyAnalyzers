@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Immutable;
+using System.Linq;
 using HarmonyAnalyzer.Resolution;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -46,11 +47,13 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         // Fast check: only inspect attributes that contain at least one string literal argument.
         var hasStringLiteral = false;
         foreach (var arg in attrSyntax.ArgumentList.Arguments)
-            if (arg.Expression is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.StringLiteralExpression))
-            {
-                hasStringLiteral = true;
-                break;
-            }
+        {
+            if (arg.Expression is not LiteralExpressionSyntax lit ||
+                !lit.IsKind(SyntaxKind.StringLiteralExpression))
+                continue;
+            hasStringLiteral = true;
+            break;
+        }
 
         if (!hasStringLiteral)
             return;
@@ -64,43 +67,46 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
 
         var compilation = context.Compilation;
 
-        if (attrSyntax.Parent?.Parent is MethodDeclarationSyntax methodDecl &&
-            context.SemanticModel.GetDeclaredSymbol(methodDecl,
-                context.CancellationToken) is IMethodSymbol methodSymbol)
+        switch (attrSyntax.Parent?.Parent)
         {
-            var patchInfo =
-                HarmonyPatchResolver.AnalyzePatchMethod(methodSymbol, compilation, context.CancellationToken);
-            if (patchInfo != null &&
-                !patchInfo.ShouldSkipAllValidation &&
-                !patchInfo.ShouldSkipTargetValidation &&
-                patchInfo.Target.Status == TargetResolutionStatus.Resolved &&
-                patchInfo.Spec.MethodNameArgumentSyntax != null &&
-                patchInfo.Spec.MethodNameArgumentSyntax.Span.IntersectsWith(attrSyntax.Span))
-                CheckNameofSuggestion(context.ReportDiagnostic, context.SemanticModel, patchInfo, patchInfo.Target);
-
-            return;
-        }
-
-        if (attrSyntax.Parent?.Parent is TypeDeclarationSyntax typeDecl &&
-            context.SemanticModel.GetDeclaredSymbol(typeDecl, context.CancellationToken) is INamedTypeSymbol typeSymbol)
-        {
-            var classInfo = HarmonyPatchResolver.AnalyzePatchClass(typeSymbol, compilation, context.CancellationToken);
-            if (classInfo.ShouldSkipAllValidation)
-                return;
-
-            foreach (var patchInfo in classInfo.PatchMethods)
+            case MethodDeclarationSyntax methodDecl when
+                context.SemanticModel.GetDeclaredSymbol(methodDecl, context.CancellationToken) is { } methodSymbol:
             {
-                if (patchInfo.ShouldSkipAllValidation ||
-                    patchInfo.ShouldSkipTargetValidation ||
-                    patchInfo.Target.Status != TargetResolutionStatus.Resolved ||
-                    patchInfo.Spec.MethodNameArgumentSyntax == null)
-                    continue;
+                var patchInfo =
+                    HarmonyPatchResolver.AnalyzePatchMethod(methodSymbol, compilation, context.CancellationToken);
+                if (patchInfo is
+                    {
+                        ShouldSkipAllValidation: false, ShouldSkipTargetValidation: false,
+                        Target.Status: TargetResolutionStatus.Resolved, Spec.MethodNameArgumentSyntax: not null
+                    } &&
+                    patchInfo.Spec.MethodNameArgumentSyntax.Span.IntersectsWith(attrSyntax.Span))
+                    CheckNameofSuggestion(context.ReportDiagnostic, context.SemanticModel, patchInfo, patchInfo.Target);
 
-                if (patchInfo.Spec.MethodNameArgumentSyntax.Span.IntersectsWith(attrSyntax.Span))
+                return;
+            }
+            case TypeDeclarationSyntax typeDecl when
+                context.SemanticModel.GetDeclaredSymbol(typeDecl, context.CancellationToken) is { } typeSymbol:
+            {
+                var classInfo =
+                    HarmonyPatchResolver.AnalyzePatchClass(typeSymbol, compilation, context.CancellationToken);
+                if (classInfo.ShouldSkipAllValidation)
+                    return;
+
+                foreach (var patchInfo in classInfo.PatchMethods)
                 {
+                    if (patchInfo.ShouldSkipAllValidation ||
+                        patchInfo.ShouldSkipTargetValidation ||
+                        patchInfo.Target.Status != TargetResolutionStatus.Resolved ||
+                        patchInfo.Spec.MethodNameArgumentSyntax == null)
+                        continue;
+
+                    if (!patchInfo.Spec.MethodNameArgumentSyntax.Span.IntersectsWith(attrSyntax.Span))
+                        continue;
                     CheckNameofSuggestion(context.ReportDiagnostic, context.SemanticModel, patchInfo, patchInfo.Target);
                     break;
                 }
+
+                break;
             }
         }
     }
@@ -119,9 +125,8 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         var compilation = context.Compilation;
         var classInfo = HarmonyPatchResolver.AnalyzePatchClass(namedType, compilation, context.CancellationToken);
 
-        if (!classInfo.HasHarmonyPatchAttribute &&
-            !classInfo.ShouldSkipAllValidation &&
-            classInfo.HasAnyPatchMemberForHarm008)
+        if (classInfo is
+            { HasHarmonyPatchAttribute: false, ShouldSkipAllValidation: false, HasAnyPatchMemberForHarm008: true })
         {
             var classLocation = GetClassIdentifierLocation(namedType, classInfo, context);
             if (classLocation != null)
@@ -151,33 +156,40 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                     methodIdLocation,
                     patchMethod.Name));
 
-            // HARM006: Prefix & Finalizer return types
-            if (patchInfo.Kind == PatchKind.Prefix)
+            switch (patchInfo.Kind)
             {
-                if (!patchMethod.ReturnsVoid &&
-                    patchMethod.ReturnType.SpecialType != SpecialType.System_Boolean &&
-                    patchMethod.ReturnType.TypeKind != TypeKind.Error)
+                // HARM006: Prefix & Finalizer return types
+                case PatchKind.Prefix:
                 {
-                    var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        DiagnosticDescriptors.InvalidReturnType,
-                        returnLoc,
-                        $"Prefix method '{patchMethod.Name}' must return 'void' or 'bool', not '{patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+                    if (!patchMethod.ReturnsVoid &&
+                        patchMethod.ReturnType.SpecialType != SpecialType.System_Boolean &&
+                        patchMethod.ReturnType.TypeKind != TypeKind.Error)
+                    {
+                        var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DiagnosticDescriptors.InvalidReturnType,
+                            returnLoc,
+                            $"Prefix method '{patchMethod.Name}' must return 'void' or 'bool', not '{patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+                    }
+
+                    break;
                 }
-            }
-            else if (patchInfo.Kind == PatchKind.Finalizer)
-            {
-                var exceptionType = compilation.GetTypeByMetadataName("System.Exception");
-                if (!patchMethod.ReturnsVoid &&
-                    patchMethod.ReturnType.TypeKind != TypeKind.Error &&
-                    (exceptionType == null ||
-                     !HarmonyPatchResolver.IsAssignableFrom(compilation, exceptionType, patchMethod.ReturnType)))
+                case PatchKind.Finalizer:
                 {
-                    var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        DiagnosticDescriptors.InvalidReturnType,
-                        returnLoc,
-                        $"Finalizer method '{patchMethod.Name}' must return 'void' or a type assignable to 'System.Exception', not '{patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+                    var exceptionType = compilation.GetTypeByMetadataName("System.Exception");
+                    if (!patchMethod.ReturnsVoid &&
+                        patchMethod.ReturnType.TypeKind != TypeKind.Error &&
+                        (exceptionType == null ||
+                         !HarmonyPatchResolver.IsAssignableFrom(compilation, exceptionType, patchMethod.ReturnType)))
+                    {
+                        var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DiagnosticDescriptors.InvalidReturnType,
+                            returnLoc,
+                            $"Finalizer method '{patchMethod.Name}' must return 'void' or a type assignable to 'System.Exception', not '{patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+                    }
+
+                    break;
                 }
             }
 
@@ -186,34 +198,36 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
 
             var target = patchInfo.Target;
 
-            if (target.Status == TargetResolutionStatus.NotFound)
+            switch (target.Status)
             {
-                var loc = GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
-                var kindLabel = GetMemberKindLabel(target.MethodType);
-                var targetTypeName = target.TargetType?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) ??
-                                     "?";
-                context.ReportDiagnostic(Diagnostic.Create(
-                    DiagnosticDescriptors.TargetNotFound,
-                    loc,
-                    kindLabel,
-                    target.MemberDisplayName,
-                    targetTypeName));
-                continue;
-            }
-
-            if (target.Status == TargetResolutionStatus.Ambiguous)
-            {
-                var loc = GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
-                var kindLabel = GetMemberKindLabel(target.MethodType);
-                var targetTypeName = target.TargetType?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) ??
-                                     "?";
-                context.ReportDiagnostic(Diagnostic.Create(
-                    DiagnosticDescriptors.AmbiguousTarget,
-                    loc,
-                    kindLabel,
-                    target.MemberDisplayName,
-                    targetTypeName));
-                continue;
+                case TargetResolutionStatus.NotFound:
+                {
+                    var loc = GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
+                    var kindLabel = GetMemberKindLabel(target.MethodType);
+                    var targetTypeName =
+                        target.TargetType?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) ?? "?";
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        DiagnosticDescriptors.TargetNotFound,
+                        loc,
+                        kindLabel,
+                        target.MemberDisplayName,
+                        targetTypeName));
+                    continue;
+                }
+                case TargetResolutionStatus.Ambiguous:
+                {
+                    var loc = GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
+                    var kindLabel = GetMemberKindLabel(target.MethodType);
+                    var targetTypeName =
+                        target.TargetType?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) ?? "?";
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        DiagnosticDescriptors.AmbiguousTarget,
+                        loc,
+                        kindLabel,
+                        target.MemberDisplayName,
+                        targetTypeName));
+                    continue;
+                }
             }
 
             if (target.Status != TargetResolutionStatus.Resolved || target.Method == null || target.TargetType == null)
@@ -248,23 +262,21 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             ValidateParameters(context, compilation, patchMethod, targetMethod, targetType, methodDecl);
 
             // HARM010: Hidden autocomplete trigger for available Harmony parameters
-            if (methodDecl != null &&
-                (patchInfo.Kind == PatchKind.Prefix || patchInfo.Kind == PatchKind.Postfix ||
-                 patchInfo.Kind == PatchKind.Finalizer))
-            {
-                var available = HarmonyPatchResolver.GetAvailableInjectedParameters(
-                    patchMethod,
-                    patchInfo.Kind,
-                    targetMethod,
-                    targetType,
-                    compilation);
+            if (methodDecl == null ||
+                patchInfo.Kind is not (PatchKind.Prefix or PatchKind.Postfix or PatchKind.Finalizer))
+                continue;
+            var available = HarmonyPatchResolver.GetAvailableInjectedParameters(
+                patchMethod,
+                patchInfo.Kind,
+                targetMethod,
+                targetType,
+                compilation);
 
-                if (available.Length > 0)
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        DiagnosticDescriptors.AvailableParameters,
-                        methodDecl.ParameterList.GetLocation(),
-                        patchMethod.Name));
-            }
+            if (available.Length > 0)
+                context.ReportDiagnostic(Diagnostic.Create(
+                    DiagnosticDescriptors.AvailableParameters,
+                    methodDecl.ParameterList.GetLocation(),
+                    patchMethod.Name));
         }
     }
 
@@ -378,10 +390,9 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         if (patchParam.Type.TypeKind == TypeKind.Dynamic)
             return true;
 
-        if (patchParam.RefKind == RefKind.Ref || patchParam.RefKind == RefKind.Out)
-            return SymbolEqualityComparer.Default.Equals(patchParam.Type, fieldType);
-
-        return HarmonyPatchResolver.IsAssignableFrom(compilation, patchParam.Type, fieldType);
+        return patchParam.RefKind is RefKind.Ref or RefKind.Out
+            ? SymbolEqualityComparer.Default.Equals(patchParam.Type, fieldType)
+            : HarmonyPatchResolver.IsAssignableFrom(compilation, patchParam.Type, fieldType);
     }
 
     private static bool IsOriginalParameterTypeCompatible(Compilation compilation, IParameterSymbol patchParam,
@@ -397,15 +408,9 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             patchParam.Type.SpecialType == SpecialType.System_Object)
             return true;
 
-        if (patchParam.RefKind == RefKind.Ref || patchParam.RefKind == RefKind.Out)
-        {
-            if (origParam.RefKind == RefKind.Ref || origParam.RefKind == RefKind.Out)
-                return SymbolEqualityComparer.Default.Equals(patchParam.Type, origParam.Type);
-
-            return SymbolEqualityComparer.Default.Equals(patchParam.Type, origParam.Type);
-        }
-
-        return HarmonyPatchResolver.IsAssignableFrom(compilation, patchParam.Type, origParam.Type);
+        return patchParam.RefKind is RefKind.Ref or RefKind.Out
+            ? SymbolEqualityComparer.Default.Equals(patchParam.Type, origParam.Type)
+            : HarmonyPatchResolver.IsAssignableFrom(compilation, patchParam.Type, origParam.Type);
     }
 
     private static void CheckNameofSuggestion(
@@ -422,37 +427,42 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             !literal.IsKind(SyntaxKind.StringLiteralExpression))
             return;
 
-        if (target.MethodType == HarmonyMethodType.Getter || target.MethodType == HarmonyMethodType.Setter)
+        switch (target.MethodType)
         {
-            var prop = target.Property;
-            if (prop == null || prop.IsIndexer || !prop.CanBeReferencedByName)
-                return;
+            case HarmonyMethodType.Getter or HarmonyMethodType.Setter:
+            {
+                var prop = target.Property;
+                if (prop == null || prop.IsIndexer || !prop.CanBeReferencedByName)
+                    return;
 
-            if (!semanticModel.IsAccessible(literal.SpanStart, prop))
-                return;
+                if (!semanticModel.IsAccessible(literal.SpanStart, prop))
+                    return;
 
-            var typeDisplay = target.TargetType.ToMinimalDisplayString(semanticModel, literal.SpanStart);
-            reportDiagnostic(Diagnostic.Create(
-                DiagnosticDescriptors.UseNameofInsteadOfString,
-                literal.GetLocation(),
-                typeDisplay,
-                prop.Name));
-        }
-        else if (target.MethodType == HarmonyMethodType.Normal)
-        {
-            var method = target.Method;
-            if (method == null || method.MethodKind != MethodKind.Ordinary || !method.CanBeReferencedByName)
-                return;
+                var typeDisplay = target.TargetType.ToMinimalDisplayString(semanticModel, literal.SpanStart);
+                reportDiagnostic(Diagnostic.Create(
+                    DiagnosticDescriptors.UseNameofInsteadOfString,
+                    literal.GetLocation(),
+                    typeDisplay,
+                    prop.Name));
+                break;
+            }
+            case HarmonyMethodType.Normal:
+            {
+                var method = target.Method;
+                if (method is not { MethodKind: MethodKind.Ordinary } || !method.CanBeReferencedByName)
+                    return;
 
-            if (!semanticModel.IsAccessible(literal.SpanStart, method))
-                return;
+                if (!semanticModel.IsAccessible(literal.SpanStart, method))
+                    return;
 
-            var typeDisplay = target.TargetType.ToMinimalDisplayString(semanticModel, literal.SpanStart);
-            reportDiagnostic(Diagnostic.Create(
-                DiagnosticDescriptors.UseNameofInsteadOfString,
-                literal.GetLocation(),
-                typeDisplay,
-                method.Name));
+                var typeDisplay = target.TargetType.ToMinimalDisplayString(semanticModel, literal.SpanStart);
+                reportDiagnostic(Diagnostic.Create(
+                    DiagnosticDescriptors.UseNameofInsteadOfString,
+                    literal.GetLocation(),
+                    typeDisplay,
+                    method.Name));
+                break;
+            }
         }
     }
 
@@ -473,26 +483,23 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         if (patchInfo.Spec.MethodNameArgumentSyntax != null)
             return patchInfo.Spec.MethodNameArgumentSyntax.Expression.GetLocation();
 
-        if (patchInfo.Spec.TargetAttributeSyntax != null)
-            return patchInfo.Spec.TargetAttributeSyntax.GetLocation();
-
-        return fallback;
+        return patchInfo.Spec.TargetAttributeSyntax != null
+            ? patchInfo.Spec.TargetAttributeSyntax.GetLocation()
+            : fallback;
     }
 
-    private static Location? GetClassIdentifierLocation(
+    private static Location GetClassIdentifierLocation(
         INamedTypeSymbol namedType,
         HarmonyClassPatchInfo classInfo,
         SymbolAnalysisContext context)
     {
         // Prefer the partial declaration that contains a patch method with explicit attribute or [HarmonyPatch]
-        foreach (var pm in classInfo.PatchMethods)
-            if (pm.HasMethodLevelHarmonyPatch ||
-                (pm.HasExplicitPatchKindAttribute && pm.Kind != PatchKind.ReversePatch))
-            {
-                var methodDecl = GetMethodDeclaration(pm.Method, context);
-                if (methodDecl?.Parent is TypeDeclarationSyntax parentType)
-                    return parentType.Identifier.GetLocation();
-            }
+        foreach (var methodDecl in from pm in classInfo.PatchMethods
+                 where pm.HasMethodLevelHarmonyPatch ||
+                       (pm.HasExplicitPatchKindAttribute && pm.Kind != PatchKind.ReversePatch)
+                 select GetMethodDeclaration(pm.Method, context))
+            if (methodDecl?.Parent is TypeDeclarationSyntax parentType)
+                return parentType.Identifier.GetLocation();
 
         foreach (var syntaxRef in namedType.DeclaringSyntaxReferences)
             if (syntaxRef.GetSyntax(context.CancellationToken) is TypeDeclarationSyntax typeDecl)

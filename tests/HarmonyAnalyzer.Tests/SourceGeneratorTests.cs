@@ -240,7 +240,202 @@ public class SourceGeneratorTests
         Assert.NotNull(generated);
         Assert.Empty(genDiags);
         Assert.Empty(outDiags);
-        Assert.Contains("private static void ApplyPatch_0(", generated);
-        Assert.DoesNotContain("private static void ApplyPatch_1(", generated);
+        Assert.Contains("global::MultiPatch.__ApplyGeneratedPatches(harmony);", generated);
+        Assert.Equal(1, generated.Split("global::MultiPatch.__ApplyGeneratedPatches(harmony);").Length - 1);
+        Assert.Equal(1, generated.Split("internal static void __ApplyGeneratedPatches(").Length - 1);
+        Assert.DoesNotContain("private static void ApplyPatch_0(", generated);
+    }
+
+    [Fact]
+    public void Generator_EmitsNameofForInternalAndPublic_AndStringLiteralForPrivate_OnNonPartialClass()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              namespace Game
+                              {
+                                  public class Actor
+                                  {
+                                      public void Move() { }
+                                  }
+
+                                  [HarmonyPatch(typeof(Actor), nameof(Actor.Move))]
+                                  public static class NonPartialPatch
+                                  {
+                                      [HarmonyPrefix]
+                                      internal static bool InternalPrefix() => true;
+
+                                      [HarmonyPostfix]
+                                      public static void PublicPostfix() { }
+
+                                      [HarmonyFinalizer]
+                                      private static void PrivateFinalizer() { }
+                                  }
+
+                                  public static class Entry
+                                  {
+                                      public static void Init()
+                                      {
+                                          new Harmony("test.id").PatchAllGenerated();
+                                      }
+                                  }
+                              }
+                              """;
+
+        var (generated, genDiags, outDiags) = AnalyzerTestHelper.RunSourceGenerator(source);
+
+        Assert.NotNull(generated);
+        Assert.Empty(genDiags);
+        Assert.Empty(outDiags);
+        Assert.DoesNotContain("__ApplyGeneratedPatches", generated);
+        Assert.Contains(
+            "typeof(global::Game.NonPartialPatch).GetMethod(nameof(global::Game.NonPartialPatch.InternalPrefix)",
+            generated);
+        Assert.Contains(
+            "typeof(global::Game.NonPartialPatch).GetMethod(nameof(global::Game.NonPartialPatch.PublicPostfix)",
+            generated);
+        Assert.Contains("typeof(global::Game.NonPartialPatch).GetMethod(\"PrivateFinalizer\"", generated);
+    }
+
+    [Fact]
+    public void Generator_EmitsPartialHelpersWithNameof_ForPartialAndNestedPartialClasses_AndRespectsFallbacks()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              namespace Game
+                              {
+                                  public class Actor
+                                  {
+                                      public void Act() { }
+                                      public void Idle() { }
+                                      public void Jump() { }
+                                      public void Rest() { }
+                                  }
+
+                                  [HarmonyPatch(typeof(Actor), nameof(Actor.Act))]
+                                  public static partial class TopPartialPatch
+                                  {
+                                      private static bool Prefix() => true;
+                                      private static void Postfix() { }
+                                  }
+
+                                  public static partial class PartialOuter
+                                  {
+                                      [HarmonyPatch(typeof(Actor), nameof(Actor.Idle))]
+                                      internal static partial class NestedPartialPatch
+                                      {
+                                          private static void Prefix() { }
+                                      }
+                                  }
+
+                                  public static class NonPartialOuter
+                                  {
+                                      [HarmonyPatch(typeof(Actor), nameof(Actor.Jump))]
+                                      public static partial class PartialInsideNonPartialOuter
+                                      {
+                                          private static void Prefix() { }
+                                      }
+                                  }
+
+                                  [HarmonyPatch(typeof(Actor), nameof(Actor.Rest))]
+                                  public static partial class DynamicPartialPatch
+                                  {
+                                      static bool Prepare() => true;
+                                      private static void Prefix() { }
+                                  }
+
+                                  public static class Entry
+                                  {
+                                      public static void Init()
+                                      {
+                                          new Harmony("test.id").PatchAllGenerated();
+                                      }
+                                  }
+                              }
+                              """;
+
+        var (generated, genDiags, outDiags) = AnalyzerTestHelper.RunSourceGenerator(source);
+
+        Assert.NotNull(generated);
+        Assert.Empty(genDiags);
+        Assert.Empty(outDiags);
+
+        // Top-level partial class emits helper using nameof(...)
+        Assert.Contains("global::Game.TopPartialPatch.__ApplyGeneratedPatches(harmony);", generated);
+        Assert.Contains("public static partial class TopPartialPatch", generated);
+        Assert.Contains("typeof(global::Game.TopPartialPatch).GetMethod(nameof(Prefix)", generated);
+        Assert.Contains("typeof(global::Game.TopPartialPatch).GetMethod(nameof(Postfix)", generated);
+
+        // Nested partial class inside partial outer emits enclosing partial type and helper
+        Assert.Contains("global::Game.PartialOuter.NestedPartialPatch.__ApplyGeneratedPatches(harmony);", generated);
+        Assert.Contains("public static partial class PartialOuter", generated);
+        Assert.Contains("internal static partial class NestedPartialPatch", generated);
+        Assert.Contains("typeof(global::Game.PartialOuter.NestedPartialPatch).GetMethod(nameof(Prefix)", generated);
+
+        // Partial class inside non-partial outer falls back to HarmonyGeneratedPatches with string literal
+        Assert.DoesNotContain("global::Game.NonPartialOuter.PartialInsideNonPartialOuter.__ApplyGeneratedPatches",
+            generated);
+        Assert.Contains("typeof(global::Game.NonPartialOuter.PartialInsideNonPartialOuter).GetMethod(\"Prefix\"",
+            generated);
+
+        // Partial class with dynamic hook keeps using CreateClassProcessor
+        Assert.DoesNotContain("global::Game.DynamicPartialPatch.__ApplyGeneratedPatches", generated);
+        Assert.Contains("harmony.CreateClassProcessor(typeof(global::Game.DynamicPartialPatch)).Patch();", generated);
+    }
+
+    [Fact]
+    public void Generator_EmitsCategoryMethods_WithPartialPatchClasses()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              namespace Game
+                              {
+                                  public class Target
+                                  {
+                                      public void A() { }
+                                      public void B() { }
+                                  }
+
+                                  [HarmonyPatch(typeof(Target), nameof(Target.A))]
+                                  [HarmonyPatchCategory("UI")]
+                                  public static partial class UiPartialPatch
+                                  {
+                                      private static void Prefix() { }
+                                  }
+
+                                  [HarmonyPatch(typeof(Target), nameof(Target.B))]
+                                  public static partial class CorePartialPatch
+                                  {
+                                      private static void Postfix() { }
+                                  }
+
+                                  public static class Bootstrap
+                                  {
+                                      public static void Init()
+                                      {
+                                          var h = new Harmony("test.id");
+                                          h.PatchAllGenerated();
+                                          h.PatchAllUncategorizedGenerated();
+                                          h.PatchCategoryGenerated("UI");
+                                      }
+                                  }
+                              }
+                              """;
+
+        var (generated, genDiags, outDiags) =
+            AnalyzerTestHelper.RunSourceGenerator(source, includePatchCategory: true);
+
+        Assert.NotNull(generated);
+        Assert.Empty(genDiags);
+        Assert.Empty(outDiags);
+        Assert.Contains("public static void PatchAllUncategorizedGenerated", generated);
+        Assert.Contains("public static void PatchCategoryGenerated", generated);
+        Assert.Contains("case \"UI\":", generated);
+        Assert.Contains("global::Game.UiPartialPatch.__ApplyGeneratedPatches(harmony);", generated);
+        Assert.Contains("global::Game.CorePartialPatch.__ApplyGeneratedPatches(harmony);", generated);
+        Assert.Contains("typeof(global::Game.UiPartialPatch).GetMethod(nameof(Prefix)", generated);
+        Assert.Contains("typeof(global::Game.CorePartialPatch).GetMethod(nameof(Postfix)", generated);
     }
 }

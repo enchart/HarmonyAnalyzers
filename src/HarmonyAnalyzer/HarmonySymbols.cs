@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.CodeAnalysis;
 
 namespace HarmonyAnalyzer;
@@ -74,14 +75,14 @@ internal static class HarmonySymbols
     };
 
     public static readonly string[] PatchAttributeMetadataNames =
-    {
+    [
         HarmonyPatchAttribute,
         HarmonyPrefixAttribute,
         HarmonyPostfixAttribute,
         HarmonyTranspilerAttribute,
         HarmonyFinalizerAttribute,
         HarmonyReversePatchAttribute
-    };
+    ];
 
     public static string GetFullMetadataName(INamedTypeSymbol type)
     {
@@ -119,20 +120,12 @@ internal static class HarmonySymbols
 
     public static bool HasAttribute(ISymbol symbol, string fullMetadataName)
     {
-        foreach (var attr in symbol.GetAttributes())
-            if (IsHarmonyAttribute(attr, fullMetadataName))
-                return true;
-
-        return false;
+        return Enumerable.Any(symbol.GetAttributes(), attr => IsHarmonyAttribute(attr, fullMetadataName));
     }
 
     public static bool HasUnknownHarmonyAttribute(ISymbol symbol)
     {
-        foreach (var attr in symbol.GetAttributes())
-            if (IsUnknownHarmonyAttribute(attr))
-                return true;
-
-        return false;
+        return Enumerable.Any(symbol.GetAttributes(), IsUnknownHarmonyAttribute);
     }
 
     public static bool CompilationHasAnyHarmonyPatchAttribute(Compilation compilation)

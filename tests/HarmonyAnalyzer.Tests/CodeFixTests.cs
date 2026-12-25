@@ -129,7 +129,7 @@ public class CodeFixTests
                               }
                               """;
 
-        AddHarmonyParameterCodeFixProvider provider = new();
+        var provider = new AddHarmonyParameterCodeFixProvider();
         var (topActions, _) = await AnalyzerTestHelper.GetCodeActionsAsync(source, "HARM010", provider);
         var group = Assert.Single(topActions);
         Assert.Equal("Add Harmony parameter...", group.Title);

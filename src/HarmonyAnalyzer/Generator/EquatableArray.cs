@@ -5,17 +5,12 @@ using System.Collections.Immutable;
 
 namespace HarmonyAnalyzer.Generator;
 
-internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IEnumerable<T>
+internal readonly struct EquatableArray<T>(ImmutableArray<T> array) : IEquatable<EquatableArray<T>>, IEnumerable<T>
     where T : IEquatable<T>
 {
     public static readonly EquatableArray<T> Empty = new(ImmutableArray<T>.Empty);
 
-    private readonly ImmutableArray<T> _array;
-
-    public EquatableArray(ImmutableArray<T> array)
-    {
-        _array = array;
-    }
+    private readonly ImmutableArray<T> _array = array;
 
     public int Length => _array.IsDefault ? 0 : _array.Length;
 
@@ -63,8 +58,8 @@ internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IEnu
         if (_array.IsDefault)
             yield break;
 
-        for (var i = 0; i < _array.Length; i++)
-            yield return _array[i];
+        foreach (var item in _array)
+            yield return item;
     }
 
     IEnumerator IEnumerable.GetEnumerator()

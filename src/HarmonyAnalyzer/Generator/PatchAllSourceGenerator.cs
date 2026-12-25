@@ -15,6 +15,10 @@ namespace HarmonyAnalyzer.Generator;
 [Generator(LanguageNames.CSharp)]
 public sealed class PatchAllSourceGenerator : IIncrementalGenerator
 {
+    private static readonly SymbolDisplayFormat NamespaceDisplayFormat = new(
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
+        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
+
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         var compilationContext = context.CompilationProvider.Select(static (compilation, _) =>
@@ -55,13 +59,16 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
 
         var fullMetadataName = HarmonySymbols.GetFullMetadataName(typeSymbol);
         var fullyQualifiedName = typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        EquatableArray<string> categories = new(classInfo.Categories);
+        var containingNamespace = typeSymbol.ContainingNamespace.IsGlobalNamespace
+            ? string.Empty
+            : typeSymbol.ContainingNamespace.ToDisplayString(NamespaceDisplayFormat);
+        var categories = new EquatableArray<string>(classInfo.Categories);
 
         var isAccessible = compilation.IsSymbolAccessibleWithin(typeSymbol, compilation.Assembly);
         if (!isAccessible)
         {
             // Try walking up to the nearest accessible enclosing type for nested private/protected classes.
-            List<string> nestedSteps = new();
+            List<string> nestedSteps = [];
             var cursor = typeSymbol;
             while (cursor != null && !compilation.IsSymbolAccessibleWithin(cursor, compilation.Assembly))
             {
@@ -73,9 +80,11 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
                 return new PatchClassModel(
                     fullMetadataName,
                     fullyQualifiedName,
+                    containingNamespace,
                     PatchClassEmissionKind.Skip,
                     null,
                     EquatableArray<string>.Empty,
+                    EquatableArray<PartialTypeHeaderModel>.Empty,
                     categories,
                     EquatableArray<StaticPatchGroupModel>.Empty);
 
@@ -83,9 +92,11 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             return new PatchClassModel(
                 fullMetadataName,
                 fullyQualifiedName,
+                containingNamespace,
                 PatchClassEmissionKind.DynamicNestedReflection,
                 cursor.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 new EquatableArray<string>(nestedSteps.ToImmutableArray()),
+                EquatableArray<PartialTypeHeaderModel>.Empty,
                 categories,
                 EquatableArray<StaticPatchGroupModel>.Empty);
         }
@@ -95,9 +106,11 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             return new PatchClassModel(
                 fullMetadataName,
                 fullyQualifiedName,
+                containingNamespace,
                 PatchClassEmissionKind.Skip,
                 null,
                 EquatableArray<string>.Empty,
+                EquatableArray<PartialTypeHeaderModel>.Empty,
                 categories,
                 EquatableArray<StaticPatchGroupModel>.Empty);
 
@@ -106,29 +119,39 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             return new PatchClassModel(
                 fullMetadataName,
                 fullyQualifiedName,
+                containingNamespace,
                 PatchClassEmissionKind.DynamicDirect,
                 null,
                 EquatableArray<string>.Empty,
+                EquatableArray<PartialTypeHeaderModel>.Empty,
                 categories,
                 EquatableArray<StaticPatchGroupModel>.Empty);
 
         // Try building static patch groups for all patch methods in this class.
         if (TryBuildStaticGroups(classInfo, compilation, out var groups))
+        {
+            var canUsePartialHelper =
+                TryBuildPartialTypeHierarchy(typeSymbol, cancellationToken, out var partialHierarchy);
             return new PatchClassModel(
                 fullMetadataName,
                 fullyQualifiedName,
-                PatchClassEmissionKind.Static,
+                containingNamespace,
+                canUsePartialHelper ? PatchClassEmissionKind.StaticPartialHelper : PatchClassEmissionKind.Static,
                 null,
                 EquatableArray<string>.Empty,
+                canUsePartialHelper ? partialHierarchy : EquatableArray<PartialTypeHeaderModel>.Empty,
                 categories,
                 new EquatableArray<StaticPatchGroupModel>(groups));
+        }
 
         return new PatchClassModel(
             fullMetadataName,
             fullyQualifiedName,
+            containingNamespace,
             PatchClassEmissionKind.DynamicDirect,
             null,
             EquatableArray<string>.Empty,
+            EquatableArray<PartialTypeHeaderModel>.Empty,
             categories,
             EquatableArray<StaticPatchGroupModel>.Empty);
     }
@@ -138,7 +161,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         Compilation compilation,
         out ImmutableArray<StaticPatchGroupModel> groups)
     {
-        List<StaticGroupBuilder> builders = new();
+        List<StaticGroupBuilder> builders = [];
 
         foreach (var pm in classInfo.PatchMethods)
         {
@@ -156,28 +179,15 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             if (target.Status != TargetResolutionStatus.Resolved ||
                 target.TargetType == null ||
                 target.Method == null ||
-                target.IsUnboundGenericTarget)
+                target.IsUnboundGenericTarget || target.Method.IsGenericMethod ||
+                !IsTypeFullyAccessible(target.TargetType, compilation))
             {
                 groups = ImmutableArray<StaticPatchGroupModel>.Empty;
                 return false;
             }
 
-            if (target.Method.IsGenericMethod)
-            {
-                groups = ImmutableArray<StaticPatchGroupModel>.Empty;
-                return false;
-            }
-
-            if (!IsTypeFullyAccessible(target.TargetType, compilation))
-            {
-                groups = ImmutableArray<StaticPatchGroupModel>.Empty;
-                return false;
-            }
-
-            var isIndexer = (target.MethodType == HarmonyMethodType.Getter ||
-                             target.MethodType == HarmonyMethodType.Setter) &&
-                            target.Property != null &&
-                            target.Property.IsIndexer;
+            var isIndexer = target.MethodType is HarmonyMethodType.Getter or HarmonyMethodType.Setter &&
+                            target.Property is { IsIndexer: true };
 
             var includeTargetParamTypes = target.MethodType switch
             {
@@ -228,47 +238,48 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             };
 
             var useNameofForMember = false;
-            if (target.MethodType == HarmonyMethodType.Getter || target.MethodType == HarmonyMethodType.Setter)
+            switch (target.MethodType)
             {
-                if (target.Property != null &&
-                    !target.Property.IsIndexer &&
-                    target.Property.CanBeReferencedByName &&
-                    compilation.IsSymbolAccessibleWithin(target.Property, compilation.Assembly))
-                    useNameofForMember = true;
-            }
-            else if (target.MethodType == HarmonyMethodType.Normal)
-                if (target.Method.MethodKind == MethodKind.Ordinary &&
-                    target.Method.CanBeReferencedByName &&
-                    compilation.IsSymbolAccessibleWithin(target.Method, compilation.Assembly))
-                    useNameofForMember = true;
+                case HarmonyMethodType.Getter or HarmonyMethodType.Setter:
+                {
+                    if (target.Property is { IsIndexer: false, CanBeReferencedByName: true } &&
+                        compilation.IsSymbolAccessibleWithin(target.Property, compilation.Assembly))
+                        useNameofForMember = true;
 
-            var useNameofForPatchMethod = pm.Method.CanBeReferencedByName &&
-                                          compilation.IsSymbolAccessibleWithin(pm.Method, compilation.Assembly);
+                    break;
+                }
+                case HarmonyMethodType.Normal:
+                {
+                    if (target.Method.MethodKind == MethodKind.Ordinary &&
+                        target.Method.CanBeReferencedByName &&
+                        compilation.IsSymbolAccessibleWithin(target.Method, compilation.Assembly))
+                        useNameofForMember = true;
+
+                    break;
+                }
+            }
+
+            var canBeReferencedByName = pm.Method.CanBeReferencedByName;
+            var isAccessibleFromGeneratedClass = compilation.IsSymbolAccessibleWithin(pm.Method, compilation.Assembly);
 
             var metadata = ExtractHarmonyMethodMeta(pm.Method);
-            PatchMethodRefModel patchRef = new(
+            var patchRef = new PatchMethodRefModel(
                 pm.Kind,
                 pm.Method.Name,
-                useNameofForPatchMethod,
+                canBeReferencedByName,
+                isAccessibleFromGeneratedClass,
                 new EquatableArray<ReflectionTypeRef>(patchParamTypes.ToImmutable()),
                 metadata);
 
-            EquatableArray<ReflectionTypeRef> targetParamArray = new(targetParamTypes.ToImmutable());
+            var targetParamArray = new EquatableArray<ReflectionTypeRef>(targetParamTypes.ToImmutable());
 
             // Try merging with an existing group for the same target member that doesn't already have this PatchKind
-            StaticGroupBuilder? matchingGroup = null;
-            foreach (var existing in builders)
-                if (string.Equals(existing.TargetTypeDisplay, targetTypeDisplay, StringComparison.Ordinal) &&
-                    string.Equals(existing.MemberName, memberName, StringComparison.Ordinal) &&
-                    existing.MethodType == target.MethodType &&
-                    existing.IsIndexer == isIndexer &&
-                    existing.IncludeParameterTypes == includeTargetParamTypes &&
-                    existing.TargetParameterTypes.Equals(targetParamArray) &&
-                    existing.GetPatch(pm.Kind) == null)
-                {
-                    matchingGroup = existing;
-                    break;
-                }
+            var matchingGroup = builders.FirstOrDefault(existing =>
+                string.Equals(existing.TargetTypeDisplay, targetTypeDisplay, StringComparison.Ordinal) &&
+                string.Equals(existing.MemberName, memberName, StringComparison.Ordinal) &&
+                existing.MethodType == target.MethodType && existing.IsIndexer == isIndexer &&
+                existing.IncludeParameterTypes == includeTargetParamTypes &&
+                existing.TargetParameterTypes.Equals(targetParamArray) && existing.GetPatch(pm.Kind) == null);
 
             if (matchingGroup == null)
             {
@@ -299,10 +310,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         Compilation compilation,
         out ReflectionTypeRef? typeRef)
     {
-        var isByRef = parameter.RefKind == RefKind.Ref ||
-                      parameter.RefKind == RefKind.Out ||
-                      parameter.RefKind == RefKind.In ||
-                      parameter.RefKind == RefKind.RefReadOnlyParameter;
+        var isByRef = parameter.RefKind is RefKind.Ref or RefKind.Out or RefKind.In or RefKind.RefReadOnlyParameter;
 
         var isPointer = false;
         var baseType = parameter.Type;
@@ -327,60 +335,68 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
 
     private static bool IsTypeFullyAccessible(ITypeSymbol type, Compilation compilation)
     {
-        switch (type)
-        {
-            case IErrorTypeSymbol:
-            case ITypeParameterSymbol:
-                return false;
-            case IDynamicTypeSymbol:
-                return false;
-            case IArrayTypeSymbol array:
-                return IsTypeFullyAccessible(array.ElementType, compilation);
-            case IPointerTypeSymbol pointer:
-                return IsTypeFullyAccessible(pointer.PointedAtType, compilation);
-            case INamedTypeSymbol named:
-                if (named.IsUnboundGenericType)
+        var stack = new Stack<ITypeSymbol>();
+        stack.Push(type);
+
+        while (stack.Count > 0)
+            switch (stack.Pop())
+            {
+                case IErrorTypeSymbol:
+                case ITypeParameterSymbol:
+                case IDynamicTypeSymbol:
                     return false;
 
-                if (!compilation.IsSymbolAccessibleWithin(named, compilation.Assembly))
-                    return false;
+                case IArrayTypeSymbol array:
+                    stack.Push(array.ElementType);
+                    break;
 
-                foreach (var typeArg in named.TypeArguments)
-                    if (!IsTypeFullyAccessible(typeArg, compilation))
+                case IPointerTypeSymbol pointer:
+                    stack.Push(pointer.PointedAtType);
+                    break;
+
+                case INamedTypeSymbol named:
+                    if (named.IsUnboundGenericType ||
+                        !compilation.IsSymbolAccessibleWithin(named, compilation.Assembly))
                         return false;
 
-                return true;
-            default:
-                return compilation.IsSymbolAccessibleWithin(type, compilation.Assembly);
-        }
+                    foreach (var typeArg in named.TypeArguments)
+                        stack.Push(typeArg);
+
+                    break;
+
+                case var other:
+                    if (!compilation.IsSymbolAccessibleWithin(other, compilation.Assembly))
+                        return false;
+
+                    break;
+            }
+
+        return true;
     }
 
     private static HarmonyMethodMetaModel ExtractHarmonyMethodMeta(IMethodSymbol method)
     {
         var hasPriority = false;
         var priority = -1;
-        List<string> before = new();
-        List<string> after = new();
+        List<string> before = [];
+        List<string> after = [];
 
         foreach (var attr in method.GetAttributes())
             if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyPriorityAttribute) &&
-                attr.ConstructorArguments.Length == 1 &&
-                attr.ConstructorArguments[0].Value is int prio)
+                attr.ConstructorArguments is [{ Value: int prio } _])
             {
                 hasPriority = true;
                 priority = prio;
             }
             else if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyBeforeAttribute) &&
-                     attr.ConstructorArguments.Length == 1 &&
-                     attr.ConstructorArguments[0].Kind == TypedConstantKind.Array)
+                     attr.ConstructorArguments is [{ Kind: TypedConstantKind.Array } _])
             {
                 foreach (var item in attr.ConstructorArguments[0].Values)
                     if (item.Value is string id)
                         before.Add(id);
             }
             else if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyAfterAttribute) &&
-                     attr.ConstructorArguments.Length == 1 &&
-                     attr.ConstructorArguments[0].Kind == TypedConstantKind.Array)
+                     attr.ConstructorArguments is [{ Kind: TypedConstantKind.Array } _])
                 foreach (var item in attr.ConstructorArguments[0].Values)
                     if (item.Value is string id)
                         after.Add(id);
@@ -401,15 +417,12 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             return;
 
         // Deduplicate partial classes by FullMetadataName and sort deterministically.
-        Dictionary<string, PatchClassModel> uniqueByName = new(StringComparer.Ordinal);
-        foreach (var model in collected)
-        {
-            if (model == null || model.EmissionKind == PatchClassEmissionKind.Skip)
-                continue;
-
-            if (!uniqueByName.ContainsKey(model.FullMetadataName))
-                uniqueByName.Add(model.FullMetadataName, model);
-        }
+        var uniqueByName =
+            new Dictionary<string, PatchClassModel>(StringComparer.Ordinal);
+        foreach (var model in Enumerable.OfType<PatchClassModel>(collected)
+                     .Where(model => model.EmissionKind != PatchClassEmissionKind.Skip)
+                     .Where(model => !uniqueByName.ContainsKey(model.FullMetadataName)))
+            uniqueByName.Add(model.FullMetadataName, model);
 
         if (uniqueByName.Count == 0)
             return;
@@ -418,7 +431,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             .OrderBy(static c => c.FullMetadataName, StringComparer.Ordinal)
             .ToList();
 
-        StringBuilder sb = new();
+        var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("#nullable enable");
         sb.AppendLine();
@@ -431,7 +444,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         sb.AppendLine("        public static void PatchAllGenerated(this global::HarmonyLib.Harmony harmony)");
         sb.AppendLine("        {");
         for (var i = 0; i < classes.Count; i++)
-            sb.AppendLine($"            ApplyPatch_{i}(harmony);");
+            EmitPatchInvocation(sb, classes[i], i, "            ");
         sb.AppendLine("        }");
 
         if (compCtx.HasPatchCategory)
@@ -442,7 +455,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             sb.AppendLine("        {");
             for (var i = 0; i < classes.Count; i++)
                 if (classes[i].Categories.IsEmpty)
-                    sb.AppendLine($"            ApplyPatch_{i}(harmony);");
+                    EmitPatchInvocation(sb, classes[i], i, "            ");
 
             sb.AppendLine("        }");
 
@@ -453,13 +466,14 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             sb.AppendLine("            switch (category)");
             sb.AppendLine("            {");
 
-            SortedDictionary<string, List<int>> byCategory = new(StringComparer.Ordinal);
+            var byCategory =
+                new SortedDictionary<string, List<int>>(StringComparer.Ordinal);
             for (var i = 0; i < classes.Count; i++)
                 foreach (var cat in classes[i].Categories)
                 {
                     if (!byCategory.TryGetValue(cat, out var list))
                     {
-                        list = new List<int>();
+                        list = [];
                         byCategory.Add(cat, list);
                     }
 
@@ -470,7 +484,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             {
                 sb.AppendLine($"                case {FormatStringLiteral(kvp.Key)}:");
                 foreach (var idx in kvp.Value)
-                    sb.AppendLine($"                    ApplyPatch_{idx}(harmony);");
+                    EmitPatchInvocation(sb, classes[idx], idx, "                    ");
                 sb.AppendLine("                    break;");
             }
 
@@ -481,6 +495,9 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         // Per-class helper methods
         for (var i = 0; i < classes.Count; i++)
         {
+            if (classes[i].EmissionKind == PatchClassEmissionKind.StaticPartialHelper)
+                continue;
+
             sb.AppendLine();
             sb.AppendLine($"        private static void ApplyPatch_{i}(global::HarmonyLib.Harmony harmony)");
             sb.AppendLine("        {");
@@ -491,48 +508,124 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         sb.AppendLine("    }");
         sb.AppendLine("}");
 
+        foreach (var model in classes)
+            if (model.EmissionKind == PatchClassEmissionKind.StaticPartialHelper)
+            {
+                sb.AppendLine();
+                EmitPartialHelperType(sb, model);
+            }
+
         context.AddSource("HarmonyGeneratedPatches.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
+    }
+
+    private static void EmitPatchInvocation(StringBuilder sb, PatchClassModel model, int index, string indent)
+    {
+        if (model.EmissionKind == PatchClassEmissionKind.StaticPartialHelper)
+            sb.AppendLine($"{indent}{model.FullyQualifiedName}.__ApplyGeneratedPatches(harmony);");
+        else
+            sb.AppendLine($"{indent}ApplyPatch_{index}(harmony);");
+    }
+
+    private static void EmitPartialHelperType(StringBuilder sb, PatchClassModel model)
+    {
+        var baseIndent = 0;
+        if (!string.IsNullOrEmpty(model.ContainingNamespace))
+        {
+            sb.AppendLine($"namespace {model.ContainingNamespace}");
+            sb.AppendLine("{");
+            baseIndent = 1;
+        }
+
+        var hierarchy = model.PartialTypeHierarchy;
+        for (var i = 0; i < hierarchy.Length; i++)
+        {
+            var indent = new string(' ', (baseIndent + i) * 4);
+            var header = hierarchy[i];
+            var modifiers = new List<string>();
+            if (!string.IsNullOrEmpty(header.Accessibility))
+                modifiers.Add(header.Accessibility);
+            if (header.IsStatic)
+                modifiers.Add("static");
+            if (header.IsReadOnly)
+                modifiers.Add("readonly");
+            if (header.IsRef)
+                modifiers.Add("ref");
+            modifiers.Add("partial");
+            modifiers.Add(header.TypeKeyword);
+            modifiers.Add(EscapeIdentifier(header.Name));
+
+            sb.AppendLine($"{indent}{string.Join(" ", modifiers)}");
+            sb.AppendLine($"{indent}{{");
+        }
+
+        var memberIndent = new string(' ', (baseIndent + hierarchy.Length) * 4);
+        sb.AppendLine(
+            $"{memberIndent}internal static void __ApplyGeneratedPatches(global::HarmonyLib.Harmony harmony)");
+        sb.AppendLine($"{memberIndent}{{");
+        EmitStaticPatchGroups(sb, model, memberIndent + "    ", true);
+        sb.AppendLine($"{memberIndent}}}");
+
+        for (var i = hierarchy.Length - 1; i >= 0; i--)
+        {
+            var indent = new string(' ', (baseIndent + i) * 4);
+            sb.AppendLine($"{indent}}}");
+        }
+
+        if (!string.IsNullOrEmpty(model.ContainingNamespace))
+            sb.AppendLine("}");
     }
 
     private static void EmitPatchClassBody(StringBuilder sb, PatchClassModel model)
     {
-        if (model.EmissionKind == PatchClassEmissionKind.DynamicDirect)
+        switch (model.EmissionKind)
         {
-            sb.AppendLine($"            harmony.CreateClassProcessor(typeof({model.FullyQualifiedName})).Patch();");
-            return;
-        }
-
-        if (model.EmissionKind == PatchClassEmissionKind.DynamicNestedReflection)
-        {
-            sb.AppendLine(
-                $"            global::System.Type? patchType = typeof({model.AccessibleAncestorQualifiedName});");
-            foreach (var nestedName in model.NestedTypeMetadataNames)
+            case PatchClassEmissionKind.DynamicDirect:
+                sb.AppendLine($"            harmony.CreateClassProcessor(typeof({model.FullyQualifiedName})).Patch();");
+                return;
+            case PatchClassEmissionKind.DynamicNestedReflection:
+            {
                 sb.AppendLine(
-                    $"            patchType = patchType?.GetNestedType({FormatStringLiteral(nestedName)}, global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic);");
-            sb.AppendLine("            if (patchType != null)");
-            sb.AppendLine("            {");
-            sb.AppendLine("                harmony.CreateClassProcessor(patchType).Patch();");
-            sb.AppendLine("            }");
-            return;
+                    $"            global::System.Type? patchType = typeof({model.AccessibleAncestorQualifiedName});");
+                foreach (var nestedName in model.NestedTypeMetadataNames)
+                    sb.AppendLine(
+                        $"            patchType = patchType?.GetNestedType({FormatStringLiteral(nestedName)}, global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic);");
+                sb.AppendLine("            if (patchType != null)");
+                sb.AppendLine("            {");
+                sb.AppendLine("                harmony.CreateClassProcessor(patchType).Patch();");
+                sb.AppendLine("            }");
+                return;
+            }
         }
 
-        // Static emission
+        EmitStaticPatchGroups(sb, model, "            ", false);
+    }
+
+    private static void EmitStaticPatchGroups(
+        StringBuilder sb,
+        PatchClassModel model,
+        string indent,
+        bool isInsidePatchType)
+    {
         for (var g = 0; g < model.StaticGroups.Length; g++)
         {
             var group = model.StaticGroups[g];
             var origVar = $"original_{g}";
             var origExpr = FormatTargetLookupExpression(group);
-            sb.AppendLine($"            global::System.Reflection.MethodBase? {origVar} = {origExpr};");
-            sb.AppendLine($"            if ({origVar} != null)");
-            sb.AppendLine("            {");
+            sb.AppendLine($"{indent}global::System.Reflection.MethodBase? {origVar} = {origExpr};");
+            sb.AppendLine($"{indent}if ({origVar} != null)");
+            sb.AppendLine($"{indent}{{");
 
-            var prefixArg = EmitPatchMethodVariable(sb, model.FullyQualifiedName, group.Prefix, $"prefix_{g}");
-            var postfixArg = EmitPatchMethodVariable(sb, model.FullyQualifiedName, group.Postfix, $"postfix_{g}");
-            var transpilerArg =
-                EmitPatchMethodVariable(sb, model.FullyQualifiedName, group.Transpiler, $"transpiler_{g}");
-            var finalizerArg = EmitPatchMethodVariable(sb, model.FullyQualifiedName, group.Finalizer, $"finalizer_{g}");
+            var bodyIndent = indent + "    ";
+            var prefixArg = EmitPatchMethodVariable(sb, model.FullyQualifiedName, group.Prefix, $"prefix_{g}",
+                bodyIndent, isInsidePatchType);
+            var postfixArg = EmitPatchMethodVariable(sb, model.FullyQualifiedName, group.Postfix, $"postfix_{g}",
+                bodyIndent, isInsidePatchType);
+            var transpilerArg = EmitPatchMethodVariable(sb, model.FullyQualifiedName, group.Transpiler,
+                $"transpiler_{g}", bodyIndent, isInsidePatchType);
+            var finalizerArg = EmitPatchMethodVariable(sb, model.FullyQualifiedName, group.Finalizer, $"finalizer_{g}",
+                bodyIndent, isInsidePatchType);
 
-            List<string> patchArgs = new() { origVar };
+            List<string> patchArgs = [origVar];
             if (prefixArg != "null")
                 patchArgs.Add($"prefix: {prefixArg}");
             if (postfixArg != "null")
@@ -542,8 +635,8 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             if (finalizerArg != "null")
                 patchArgs.Add($"finalizer: {finalizerArg}");
 
-            sb.AppendLine($"                harmony.Patch({string.Join(", ", patchArgs)});");
-            sb.AppendLine("            }");
+            sb.AppendLine($"{bodyIndent}harmony.Patch({string.Join(", ", patchArgs)});");
+            sb.AppendLine($"{indent}}}");
         }
     }
 
@@ -551,22 +644,30 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         StringBuilder sb,
         string patchClassQualifiedName,
         PatchMethodRefModel? patchMethod,
-        string varName)
+        string varName,
+        string indent,
+        bool isInsidePatchType)
     {
         if (patchMethod == null)
             return "null";
 
-        var nameExpr = patchMethod.UseNameof
-            ? $"nameof({patchClassQualifiedName}.{patchMethod.MethodName})"
+        var useNameof = isInsidePatchType
+            ? patchMethod.CanBeReferencedByName
+            : patchMethod.UseNameofFromGeneratedClass;
+
+        var nameExpr = useNameof
+            ? isInsidePatchType
+                ? $"nameof({EscapeIdentifier(patchMethod.MethodName)})"
+                : $"nameof({patchClassQualifiedName}.{EscapeIdentifier(patchMethod.MethodName)})"
             : FormatStringLiteral(patchMethod.MethodName);
 
         var paramTypesExpr = FormatTypeArrayExpression(patchMethod.ParameterTypes);
         var methodInfoVar = $"{varName}_mi";
 
         sb.AppendLine(
-            $"                global::System.Reflection.MethodInfo? {methodInfoVar} = typeof({patchClassQualifiedName}).GetMethod({nameExpr}, global::System.Reflection.BindingFlags.Static | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, {paramTypesExpr}, null);");
+            $"{indent}global::System.Reflection.MethodInfo? {methodInfoVar} = typeof({patchClassQualifiedName}).GetMethod({nameExpr}, global::System.Reflection.BindingFlags.Static | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, {paramTypesExpr}, null);");
 
-        StringBuilder hmArgs = new();
+        var hmArgs = new StringBuilder();
         hmArgs.Append(methodInfoVar);
         if (patchMethod.Metadata.HasPriority)
             hmArgs.Append($", priority: {patchMethod.Metadata.Priority}");
@@ -576,7 +677,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             hmArgs.Append($", after: {FormatStringArrayLiteral(patchMethod.Metadata.After)}");
 
         sb.AppendLine(
-            $"                global::HarmonyLib.HarmonyMethod? {varName} = {methodInfoVar} != null ? new global::HarmonyLib.HarmonyMethod({hmArgs}) : null;");
+            $"{indent}global::HarmonyLib.HarmonyMethod? {varName} = {methodInfoVar} != null ? new global::HarmonyLib.HarmonyMethod({hmArgs}) : null;");
 
         return varName;
     }
@@ -585,7 +686,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
     {
         var typeofTarget = $"typeof({group.TargetTypeDisplay})";
         var memberExpr = group.UseNameofForMember
-            ? $"nameof({group.TargetTypeDisplay}.{group.MemberName})"
+            ? $"nameof({group.TargetTypeDisplay}.{EscapeIdentifier(group.MemberName)})"
             : FormatStringLiteral(group.MemberName);
 
         var paramTypesSuffix = group.IncludeParameterTypes
@@ -612,7 +713,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         if (types.IsEmpty)
             return "global::System.Type.EmptyTypes";
 
-        StringBuilder sb = new("new global::System.Type[] { ");
+        var sb = new StringBuilder("new global::System.Type[] { ");
         for (var i = 0; i < types.Length; i++)
         {
             if (i > 0)
@@ -632,7 +733,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
 
     private static string FormatStringArrayLiteral(EquatableArray<string> values)
     {
-        StringBuilder sb = new("new string[] { ");
+        var sb = new StringBuilder("new string[] { ");
         for (var i = 0; i < values.Length; i++)
         {
             if (i > 0)
@@ -645,44 +746,96 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         return sb.ToString();
     }
 
+    private static bool TryBuildPartialTypeHierarchy(
+        INamedTypeSymbol typeSymbol,
+        CancellationToken cancellationToken,
+        out EquatableArray<PartialTypeHeaderModel> hierarchy)
+    {
+        List<PartialTypeHeaderModel> headers = [];
+        var cursor = typeSymbol;
+        while (cursor != null)
+        {
+            if (cursor.IsGenericType || cursor.DeclaringSyntaxReferences.Length == 0)
+            {
+                hierarchy = EquatableArray<PartialTypeHeaderModel>.Empty;
+                return false;
+            }
+
+            foreach (var syntaxRef in cursor.DeclaringSyntaxReferences)
+                if (syntaxRef.GetSyntax(cancellationToken) is not TypeDeclarationSyntax typeDecl ||
+                    !typeDecl.Modifiers.Any(SyntaxKind.PartialKeyword))
+                {
+                    hierarchy = EquatableArray<PartialTypeHeaderModel>.Empty;
+                    return false;
+                }
+
+            var accessibility = cursor.DeclaredAccessibility switch
+            {
+                Accessibility.Public => "public",
+                Accessibility.Internal => "internal",
+                Accessibility.Protected => "protected",
+                Accessibility.ProtectedOrInternal => "protected internal",
+                Accessibility.ProtectedAndInternal => "private protected",
+                Accessibility.Private => "private",
+                _ => string.Empty
+            };
+
+            var typeKeyword = cursor.TypeKind switch
+            {
+                TypeKind.Struct => cursor.IsRecord ? "record struct" : "struct",
+                TypeKind.Interface => "interface",
+                _ => cursor.IsRecord ? "record" : "class"
+            };
+
+            headers.Add(new PartialTypeHeaderModel(
+                accessibility,
+                cursor.IsStatic,
+                cursor.TypeKind == TypeKind.Struct && cursor.IsReadOnly,
+                cursor.IsRefLikeType,
+                typeKeyword,
+                cursor.Name));
+
+            cursor = cursor.ContainingType;
+        }
+
+        headers.Reverse();
+        hierarchy = new EquatableArray<PartialTypeHeaderModel>(headers.ToImmutableArray());
+        return true;
+    }
+
+    private static string EscapeIdentifier(string identifier)
+    {
+        return SyntaxFacts.GetKeywordKind(identifier) != SyntaxKind.None
+            ? "@" + identifier
+            : identifier;
+    }
+
     private static string FormatStringLiteral(string value)
     {
         return SymbolDisplay.FormatLiteral(value, true);
     }
 
-    private sealed class StaticGroupBuilder
+    private sealed class StaticGroupBuilder(
+        string targetTypeDisplay,
+        string memberName,
+        HarmonyMethodType methodType,
+        bool isIndexer,
+        bool useNameofForMember,
+        bool includeParameterTypes,
+        EquatableArray<ReflectionTypeRef> targetParameterTypes)
     {
         private PatchMethodRefModel? _finalizer;
         private PatchMethodRefModel? _postfix;
 
         private PatchMethodRefModel? _prefix;
         private PatchMethodRefModel? _transpiler;
-
-        public StaticGroupBuilder(
-            string targetTypeDisplay,
-            string memberName,
-            HarmonyMethodType methodType,
-            bool isIndexer,
-            bool useNameofForMember,
-            bool includeParameterTypes,
-            EquatableArray<ReflectionTypeRef> targetParameterTypes)
-        {
-            TargetTypeDisplay = targetTypeDisplay;
-            MemberName = memberName;
-            MethodType = methodType;
-            IsIndexer = isIndexer;
-            UseNameofForMember = useNameofForMember;
-            IncludeParameterTypes = includeParameterTypes;
-            TargetParameterTypes = targetParameterTypes;
-        }
-
-        public string TargetTypeDisplay { get; }
-        public string MemberName { get; }
-        public HarmonyMethodType MethodType { get; }
-        public bool IsIndexer { get; }
-        public bool UseNameofForMember { get; }
-        public bool IncludeParameterTypes { get; }
-        public EquatableArray<ReflectionTypeRef> TargetParameterTypes { get; }
+        public string TargetTypeDisplay { get; } = targetTypeDisplay;
+        public string MemberName { get; } = memberName;
+        public HarmonyMethodType MethodType { get; } = methodType;
+        public bool IsIndexer { get; } = isIndexer;
+        public bool UseNameofForMember { get; } = useNameofForMember;
+        public bool IncludeParameterTypes { get; } = includeParameterTypes;
+        public EquatableArray<ReflectionTypeRef> TargetParameterTypes { get; } = targetParameterTypes;
 
         public PatchMethodRefModel? GetPatch(PatchKind kind)
         {
