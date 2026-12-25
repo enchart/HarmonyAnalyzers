@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <PackageId>HarmonyAnalyzer</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>HarmonyAnalyzers</Authors>
+    <Description>Roslyn diagnostic analyzer, code fixes, and incremental source generator for Harmony 2 / HarmonyX.</Description>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HarmonyAnalyzer\HarmonyAnalyzer.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\HarmonyAnalyzer.CodeFixes\HarmonyAnalyzer.CodeFixes.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\HarmonyAnalyzer\bin\$(Configuration)\netstandard2.0\HarmonyAnalyzer.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="..\HarmonyAnalyzer.CodeFixes\bin\$(Configuration)\netstandard2.0\HarmonyAnalyzer.CodeFixes.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+</Project>
