@@ -230,6 +230,72 @@ public class AnalyzerValidationTests
     }
 
     [Fact]
+    public async Task HARM001_ExplicitEmptyOrWhitespaceMethodName_ReportsError_OmittedSkips()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class Target
+                              {
+                                  public int Value { get; set; }
+                                  public void Run() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target), "")]
+                              public static class EmptyNormalPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target), "   ")]
+                              public static class WhitespaceNormalPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target), "", MethodType.Getter)]
+                              public static class EmptyGetterPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target), "  ", MethodType.Setter)]
+                              public static class WhitespaceSetterPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target), "", MethodType.Enumerator)]
+                              public static class EmptyEnumeratorPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target), "   ", MethodType.Async)]
+                              public static class WhitespaceAsyncPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target))]
+                              public static class OmittedMethodNamePatch
+                              {
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        var harm001 = diags.Where(d => d is { Id: "HARM001", Severity: DiagnosticSeverity.Error }).ToList();
+        Assert.Equal(6, harm001.Count);
+        Assert.All(harm001, d =>
+        {
+            var spanText = source.Substring(d.Location.SourceSpan.Start, d.Location.SourceSpan.Length);
+            Assert.StartsWith("\"", spanText);
+            Assert.EndsWith("\"", spanText);
+        });
+    }
+
+    [Fact]
     public async Task HARM006_InvalidReturnTypes_PrefixPostfixFinalizer()
     {
         const string source = """
@@ -277,6 +343,158 @@ public class AnalyzerValidationTests
 
         var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
         Assert.Equal(4, diags.Count(d => d.Id == "HARM006"));
+    }
+
+    [Fact]
+    public async Task HARM006_PassThroughPostfixAndHarm007_AndAllHookReturnTypes()
+    {
+        const string source = """
+                              using System;
+                              using System.Collections;
+                              using System.Collections.Generic;
+                              using System.Reflection;
+                              using HarmonyLib;
+
+                              public class BaseResult { }
+                              public class DerivedResult : BaseResult { }
+
+                              public class Target
+                              {
+                                  public IEnumerator GetItems() { yield break; }
+                                  public BaseResult GetBase() => new BaseResult();
+                                  public DerivedResult GetDerived() => new DerivedResult();
+                                  public int Compute() => 1;
+                                  public void DoWork() { }
+                              }
+
+                              // Valid pass-through postfixes with arbitrary param 0 names (no HARM006, no HARM007)
+                              [HarmonyPatch(typeof(Target), nameof(Target.GetItems))]
+                              public static class ValidEnumeratorPassThrough
+                              {
+                                  static IEnumerator Postfix(IEnumerator values) => values;
+                              }
+
+                              [HarmonyPatch(typeof(Target), nameof(Target.GetBase))]
+                              public static class ValidDerivedPassThrough
+                              {
+                                  static DerivedResult Postfix(DerivedResult item) => item;
+                              }
+
+                              [HarmonyPatch(typeof(Target), nameof(Target.GetDerived))]
+                              public static class ValidBasePassThrough
+                              {
+                                  static BaseResult Postfix(BaseResult item) => item;
+                              }
+
+                              [HarmonyPatch(typeof(Target), nameof(Target.GetItems), MethodType.Enumerator)]
+                              public static class ValidDynamicEnumeratorPassThrough
+                              {
+                                  static IEnumerator Postfix(IEnumerator values) => values;
+                              }
+
+                              // Invalid pass-through postfixes
+                              [HarmonyPatch(typeof(Target), nameof(Target.Compute))]
+                              public static class BadPassThroughMissingParam
+                              {
+                                  static int Postfix() => 1;
+                              }
+
+                              [HarmonyPatch(typeof(Target), nameof(Target.Compute))]
+                              public static class BadPassThroughRefParam
+                              {
+                                  static int Postfix(ref int values) => values;
+                              }
+
+                              [HarmonyPatch(typeof(Target), nameof(Target.Compute))]
+                              public static class BadPassThroughIncompatibleType
+                              {
+                                  static string Postfix(string values) => values;
+                              }
+
+                              [HarmonyPatch(typeof(Target), nameof(Target.DoWork))]
+                              public static class BadPassThroughVoidTarget
+                              {
+                                  static int Postfix(int values) => values;
+                              }
+
+                              // Pass-through param 0 valid, param 1 still triggers HARM007
+                              [HarmonyPatch(typeof(Target), nameof(Target.GetItems))]
+                              public static class PassThroughWithBadSecondParam
+                              {
+                                  static IEnumerator Postfix(IEnumerator values, int unknownArg) => values;
+                              }
+
+                              // Valid dynamic/hook return types
+                              [HarmonyPatch(typeof(Target), nameof(Target.Compute))]
+                              public static class ValidHooksAndTranspiler
+                              {
+                                  [HarmonyTranspiler]
+                                  static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions) => instructions;
+
+                                  [HarmonyILManipulator]
+                                  static void Manipulate() { }
+
+                                  [HarmonyPrepare]
+                                  static bool ShouldPatch() => true;
+
+                                  [HarmonyPrepare]
+                                  static void PrepareVoid() { }
+
+                                  [HarmonyTargetMethod]
+                                  static MethodInfo GetTarget() => typeof(Target).GetMethod(nameof(Target.Compute))!;
+
+                                  [HarmonyTargetMethods]
+                                  static IEnumerable<MethodInfo> GetTargets() => Array.Empty<MethodInfo>();
+
+                                  [HarmonyFinalizer]
+                                  static InvalidOperationException? Finish(Exception? __exception) => null;
+                              }
+
+                              // Invalid hook & transpiler & finalizer return types
+                              [HarmonyPatch(typeof(Target), nameof(Target.Compute))]
+                              public static class BadHooksAndTranspiler
+                              {
+                                  [HarmonyTranspiler]
+                                  static IEnumerable<object> BadTranspile(IEnumerable<object> instructions) => instructions;
+
+                                  [HarmonyILManipulator]
+                                  static bool BadManipulate() => true;
+
+                                  [HarmonyPrepare]
+                                  static int BadPrepare() => 1;
+
+                                  [HarmonyTargetMethod]
+                                  static object BadTargetMethod() => new object();
+
+                                  [HarmonyTargetMethods]
+                                  static IEnumerable<object> BadTargetMethods() => Array.Empty<object>();
+
+                                  [HarmonyFinalizer]
+                                  static bool BadFinalizer() => true;
+                              }
+
+                              // Conventional hook names on [HarmonyPatch] class
+                              [HarmonyPatch]
+                              public static class BadConventionalHooks
+                              {
+                                  static string Prepare() => "bad";
+                                  static void TargetMethod() { }
+                                  static MethodBase TargetMethods() => typeof(Target).GetMethod(nameof(Target.Compute))!;
+                                  static int ILManipulator() => 0;
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        var harm006 = diags.Where(d => d.Id == "HARM006").ToList();
+        var harm007 = diags.Where(d => d.Id == "HARM007").ToList();
+
+        Assert.Equal(14, harm006.Count);
+        Assert.Equal(4, harm007.Count);
+        Assert.Contains(harm007, d => d.GetMessage().Contains("unknownArg"));
+        Assert.DoesNotContain(harm007, d => d.GetMessage().Contains("Parameter 'item'"));
+        Assert.DoesNotContain(harm007,
+            d => d.GetMessage().Contains("target 'GetItems'") && d.GetMessage().Contains("values"));
+        Assert.DoesNotContain(diags, d => d.Id == "HARM005");
     }
 
     [Fact]
@@ -462,7 +680,7 @@ public class AnalyzerValidationTests
                               public static class TranspilerPatch
                               {
                                   [HarmonyTranspiler]
-                                  static IEnumerable<object> Transpile(IEnumerable<object> instructions) => instructions;
+                                  static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions) => instructions;
                               }
 
                               [HarmonyPatch(typeof(Target), "DoesNotExist")]

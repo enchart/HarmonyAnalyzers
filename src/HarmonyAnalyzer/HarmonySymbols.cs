@@ -14,8 +14,10 @@ internal static class HarmonySymbols
     public const string HarmonyPrefixAttribute = "HarmonyLib.HarmonyPrefix";
     public const string HarmonyPostfixAttribute = "HarmonyLib.HarmonyPostfix";
     public const string HarmonyTranspilerAttribute = "HarmonyLib.HarmonyTranspiler";
+    public const string HarmonyILManipulatorAttribute = "HarmonyLib.HarmonyILManipulator";
     public const string HarmonyFinalizerAttribute = "HarmonyLib.HarmonyFinalizer";
     public const string HarmonyReversePatchAttribute = "HarmonyLib.HarmonyReversePatch";
+    public const string CodeInstructionType = "HarmonyLib.CodeInstruction";
     public const string HarmonyTargetMethodAttribute = "HarmonyLib.HarmonyTargetMethod";
     public const string HarmonyTargetMethodsAttribute = "HarmonyLib.HarmonyTargetMethods";
     public const string HarmonyPrepareAttribute = "HarmonyLib.HarmonyPrepare";
@@ -57,6 +59,7 @@ internal static class HarmonySymbols
         HarmonyPrefixAttribute,
         HarmonyPostfixAttribute,
         HarmonyTranspilerAttribute,
+        HarmonyILManipulatorAttribute,
         HarmonyFinalizerAttribute,
         HarmonyReversePatchAttribute,
         HarmonyTargetMethodAttribute,
@@ -80,6 +83,7 @@ internal static class HarmonySymbols
         HarmonyPrefixAttribute,
         HarmonyPostfixAttribute,
         HarmonyTranspilerAttribute,
+        HarmonyILManipulatorAttribute,
         HarmonyFinalizerAttribute,
         HarmonyReversePatchAttribute
     ];

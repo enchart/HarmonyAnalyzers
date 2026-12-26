@@ -302,6 +302,29 @@ public class ExternalMetadataFallbackTests
     }
 
     [Fact]
+    public async Task Harm007_DetectsTypeMismatchOnExternalPrivateField()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalGame;
+
+                              [HarmonyPatch(typeof(TextWidget), "ComputeScore")]
+                              public static class FieldTypeMismatchPatch
+                              {
+                                  static void Postfix(TextWidget __instance, string ____pivotVersion) { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, additionalReferences: [extRef]);
+
+        var diag = Assert.Single(diags, d => d.Id == "HARM007");
+        Assert.Contains("____pivotVersion", diag.GetMessage());
+        Assert.Contains("does not match field type", diag.GetMessage());
+    }
+
+    [Fact]
     public async Task CodeRefactoring_InjectsInstanceResultAndRealNamedParamsFromExternalPrivateMethod()
     {
         var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");

@@ -135,6 +135,9 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                     namedType.Name));
         }
 
+        if (!classInfo.ShouldSkipAllValidation)
+            ValidateHookReturnTypes(context, compilation, namedType, classInfo.HasHarmonyPatchAttribute);
+
         foreach (var patchInfo in classInfo.PatchMethods)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
@@ -157,7 +160,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
 
             switch (patchInfo.Kind)
             {
-                // HARM006: Prefix & Finalizer return types
+                // HARM006: Prefix, Finalizer & Transpiler return types
                 case PatchKind.Prefix:
                 {
                     if (!patchMethod.ReturnsVoid &&
@@ -190,16 +193,35 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
 
                     break;
                 }
+                case PatchKind.Transpiler:
+                {
+                    if (patchMethod.ReturnType.TypeKind != TypeKind.Error &&
+                        !IsEnumerableOfCodeInstruction(compilation, patchMethod.ReturnType))
+                    {
+                        var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DiagnosticDescriptors.InvalidReturnType,
+                            returnLoc,
+                            $"Transpiler method '{patchMethod.Name}' must return 'IEnumerable<CodeInstruction>', not '{patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+                    }
+
+                    break;
+                }
             }
 
             if (patchInfo.ShouldSkipTargetValidation)
+            {
+                ValidateDynamicPostfixReturnType(context, patchInfo.Kind, patchMethod, methodDecl, methodIdLocation);
                 continue;
+            }
 
             var target = patchInfo.Target;
 
             switch (target.Status)
             {
                 case TargetResolutionStatus.NotFoundInReferenceAssembly:
+                    ValidateDynamicPostfixReturnType(context, patchInfo.Kind, patchMethod, methodDecl,
+                        methodIdLocation);
                     continue;
                 case TargetResolutionStatus.NotFound:
                 {
@@ -237,35 +259,201 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             var targetMethod = target.Method;
             var targetType = target.TargetType;
 
-            // HARM006: Postfix return type
+            // HARM006: Postfix return type (void or pass-through postfix)
+            var isPassThroughPostfix = false;
             if (patchInfo.Kind == PatchKind.Postfix &&
                 !patchMethod.ReturnsVoid &&
                 patchMethod.ReturnType.TypeKind != TypeKind.Error)
             {
+                var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
                 if (targetMethod.ReturnsVoid)
-                {
-                    var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
                     context.ReportDiagnostic(Diagnostic.Create(
                         DiagnosticDescriptors.InvalidReturnType,
                         returnLoc,
                         $"Postfix method '{patchMethod.Name}' must return 'void' because target method '{targetMethod.Name}' returns 'void'"));
-                }
-                else if (targetMethod.ReturnType != null &&
-                         targetMethod.ReturnType.TypeKind != TypeKind.Error &&
-                         !HarmonyPatchResolver.IsAssignableFrom(compilation, targetMethod.ReturnType,
-                             patchMethod.ReturnType))
+                else
                 {
-                    var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        DiagnosticDescriptors.InvalidReturnType,
-                        returnLoc,
-                        $"Postfix method '{patchMethod.Name}' must return 'void' or a type assignable to '{targetMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', not '{patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+                    var hasMatchingParam = HasMatchingPassThroughParameter(patchMethod, out var hasErrorParam);
+                    var isTargetCompatible =
+                        targetMethod.ReturnType == null ||
+                        targetMethod.ReturnType.TypeKind == TypeKind.Error ||
+                        IsTypeCompatibleBidirectional(compilation, targetMethod.ReturnType, patchMethod.ReturnType);
+
+                    if (!isTargetCompatible)
+                    {
+                        var targetRetDisplay =
+                            targetMethod.ReturnType!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                        var patchRetDisplay =
+                            patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DiagnosticDescriptors.InvalidReturnType,
+                            returnLoc,
+                            $"Postfix method '{patchMethod.Name}' return type '{patchRetDisplay}' is not compatible with target return type '{targetRetDisplay}'"));
+                    }
+                    else if (!hasErrorParam && !hasMatchingParam)
+                    {
+                        var patchRetDisplay =
+                            patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DiagnosticDescriptors.InvalidReturnType,
+                            returnLoc,
+                            $"Pass-through postfix method '{patchMethod.Name}' returning '{patchRetDisplay}' must have a matching by-value first parameter of type '{patchRetDisplay}'"));
+                    }
+                    else if (hasMatchingParam)
+                        isPassThroughPostfix = true;
                 }
             }
 
             // Parameter validation: HARM004, HARM005, HARM007
-            ValidateParameters(context, compilation, patchMethod, targetMethod, targetType, methodDecl);
+            ValidateParameters(context, compilation, patchMethod, targetMethod, targetType, methodDecl,
+                isPassThroughPostfix);
         }
+    }
+
+    private static void ValidateHookReturnTypes(
+        SymbolAnalysisContext context,
+        Compilation compilation,
+        INamedTypeSymbol namedType,
+        bool hasHarmonyPatchAttr)
+    {
+        foreach (var member in namedType.GetMembers())
+        {
+            if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary } method)
+                continue;
+
+            if (HarmonySymbols.HasAttribute(method, HarmonySymbols.HarmonyOptionalAttribute) ||
+                HarmonySymbols.HasUnknownHarmonyAttribute(method))
+                continue;
+
+            if (method.ReturnType.TypeKind == TypeKind.Error)
+                continue;
+
+            var isILManipulator = HarmonySymbols.HasAttribute(method, HarmonySymbols.HarmonyILManipulatorAttribute) ||
+                                  (hasHarmonyPatchAttr && string.Equals(method.Name, "ILManipulator",
+                                      StringComparison.Ordinal));
+            var isPrepare = HarmonySymbols.HasAttribute(method, HarmonySymbols.HarmonyPrepareAttribute) ||
+                            (hasHarmonyPatchAttr && string.Equals(method.Name, "Prepare", StringComparison.Ordinal));
+            var isTargetMethod = HarmonySymbols.HasAttribute(method, HarmonySymbols.HarmonyTargetMethodAttribute) ||
+                                 (hasHarmonyPatchAttr && string.Equals(method.Name, "TargetMethod",
+                                     StringComparison.Ordinal));
+            var isTargetMethods = HarmonySymbols.HasAttribute(method, HarmonySymbols.HarmonyTargetMethodsAttribute) ||
+                                  (hasHarmonyPatchAttr && string.Equals(method.Name, "TargetMethods",
+                                      StringComparison.Ordinal));
+
+            if (!isILManipulator && !isPrepare && !isTargetMethod && !isTargetMethods)
+                continue;
+
+            var methodDecl = GetMethodDeclaration(method, context);
+            var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : GetFirstLocation(method);
+            var returnDisplay = method.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+
+            if (isILManipulator)
+            {
+                if (!method.ReturnsVoid)
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        DiagnosticDescriptors.InvalidReturnType,
+                        returnLoc,
+                        $"ILManipulator method '{method.Name}' must return 'void', not '{returnDisplay}'"));
+            }
+            else if (isPrepare)
+            {
+                if (!method.ReturnsVoid && method.ReturnType.SpecialType != SpecialType.System_Boolean)
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        DiagnosticDescriptors.InvalidReturnType,
+                        returnLoc,
+                        $"Prepare method '{method.Name}' must return 'void' or 'bool', not '{returnDisplay}'"));
+            }
+            else if (isTargetMethod)
+            {
+                var methodBaseType = compilation.GetTypeByMetadataName("System.Reflection.MethodBase");
+                if (methodBaseType != null &&
+                    (method.ReturnsVoid ||
+                     !HarmonyPatchResolver.IsAssignableFrom(compilation, methodBaseType, method.ReturnType)))
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        DiagnosticDescriptors.InvalidReturnType,
+                        returnLoc,
+                        $"TargetMethod method '{method.Name}' must return 'MethodBase' or a derived type, not '{returnDisplay}'"));
+            }
+            else if (isTargetMethods)
+                if (!IsEnumerableOfMethodBaseOrDerived(compilation, method.ReturnType))
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        DiagnosticDescriptors.InvalidReturnType,
+                        returnLoc,
+                        $"TargetMethods method '{method.Name}' must return 'IEnumerable<MethodBase>' (or derived element type), not '{returnDisplay}'"));
+        }
+    }
+
+    private static void ValidateDynamicPostfixReturnType(
+        SymbolAnalysisContext context,
+        PatchKind kind,
+        IMethodSymbol patchMethod,
+        MethodDeclarationSyntax? methodDecl,
+        Location methodIdLocation)
+    {
+        if (kind != PatchKind.Postfix ||
+            patchMethod.ReturnsVoid ||
+            patchMethod.ReturnType.TypeKind == TypeKind.Error)
+            return;
+
+        if (!HasMatchingPassThroughParameter(patchMethod, out var hasErrorParam) && !hasErrorParam)
+        {
+            var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
+            var patchRetDisplay = patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            context.ReportDiagnostic(Diagnostic.Create(
+                DiagnosticDescriptors.InvalidReturnType,
+                returnLoc,
+                $"Pass-through postfix method '{patchMethod.Name}' returning '{patchRetDisplay}' must have a matching by-value first parameter of type '{patchRetDisplay}'"));
+        }
+    }
+
+    private static bool HasMatchingPassThroughParameter(IMethodSymbol patchMethod, out bool hasErrorParam)
+    {
+        hasErrorParam = false;
+        if (patchMethod.Parameters.Length == 0)
+            return false;
+
+        var firstParam = patchMethod.Parameters[0];
+        if (firstParam.Type.TypeKind == TypeKind.Error)
+        {
+            hasErrorParam = true;
+            return false;
+        }
+
+        return firstParam.RefKind == RefKind.None &&
+               SymbolEqualityComparer.Default.Equals(firstParam.Type, patchMethod.ReturnType);
+    }
+
+    private static bool IsTypeCompatibleBidirectional(Compilation compilation, ITypeSymbol typeA, ITypeSymbol typeB)
+    {
+        return HarmonyPatchResolver.IsAssignableFrom(compilation, typeA, typeB) ||
+               HarmonyPatchResolver.IsAssignableFrom(compilation, typeB, typeA);
+    }
+
+    private static bool IsEnumerableOfCodeInstruction(Compilation compilation, ITypeSymbol returnType)
+    {
+        var codeInstructionType = compilation.GetTypeByMetadataName(HarmonySymbols.CodeInstructionType);
+        if (codeInstructionType == null)
+            return true;
+
+        var ienumerableDef = compilation.GetSpecialType(SpecialType.System_Collections_Generic_IEnumerable_T);
+        return returnType is INamedTypeSymbol named &&
+               SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, ienumerableDef) &&
+               named.TypeArguments.Length == 1 &&
+               SymbolEqualityComparer.Default.Equals(named.TypeArguments[0], codeInstructionType);
+    }
+
+    private static bool IsEnumerableOfMethodBaseOrDerived(Compilation compilation, ITypeSymbol returnType)
+    {
+        var methodBaseType = compilation.GetTypeByMetadataName("System.Reflection.MethodBase");
+        if (methodBaseType == null)
+            return true;
+
+        var ienumerableDef = compilation.GetSpecialType(SpecialType.System_Collections_Generic_IEnumerable_T);
+        if (ienumerableDef == null || ienumerableDef.TypeKind == TypeKind.Error)
+            return true;
+
+        var ienumerableMethodBase = ienumerableDef.Construct(methodBaseType);
+        return HarmonyPatchResolver.IsAssignableFrom(compilation, ienumerableMethodBase, returnType);
     }
 
     private static void ValidateParameters(
@@ -274,10 +462,13 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         IMethodSymbol patchMethod,
         ResolvedTargetMethod targetMethod,
         ITypeSymbol targetType,
-        MethodDeclarationSyntax? methodDecl)
+        MethodDeclarationSyntax? methodDecl,
+        bool isPassThroughPostfix)
     {
         for (var i = 0; i < patchMethod.Parameters.Length; i++)
         {
+            if (i == 0 && isPassThroughPostfix)
+                continue;
             var param = patchMethod.Parameters[i];
             var paramLoc = methodDecl != null && i < methodDecl.ParameterList.Parameters.Count
                 ? methodDecl.ParameterList.Parameters[i].GetLocation()

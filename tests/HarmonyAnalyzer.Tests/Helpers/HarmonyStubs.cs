@@ -105,6 +105,11 @@ public static class HarmonyStubs
                                         public class HarmonyTranspiler : Attribute { }
 
                                         [AttributeUsage(AttributeTargets.Method)]
+                                        public class HarmonyILManipulator : Attribute { }
+
+                                        public class CodeInstruction { }
+
+                                        [AttributeUsage(AttributeTargets.Method)]
                                         public class HarmonyFinalizer : Attribute { }
 
                                         [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]

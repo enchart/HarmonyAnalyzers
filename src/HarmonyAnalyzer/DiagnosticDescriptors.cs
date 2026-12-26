@@ -36,9 +36,9 @@ internal static class DiagnosticDescriptors
         "The __result parameter cannot be used on void targets and must match the target return type.");
 
     public static readonly DiagnosticDescriptor InvalidReturnType = new(
-        DiagnosticIds.InvalidReturnType, "Invalid patch method return type", "{0}",
+        DiagnosticIds.InvalidReturnType, "Invalid patch or hook return type", "{0}",
         UsageCategory, DiagnosticSeverity.Error, true,
-        "The patch method return type does not match what Harmony expects for this patch kind.");
+        "The patch or hook method return type does not match what Harmony expects.");
 
     public static readonly DiagnosticDescriptor InvalidInjectedParameter = new(
         DiagnosticIds.InvalidInjectedParameter, "Invalid injected parameter or field", "{0}",

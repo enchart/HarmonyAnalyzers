@@ -101,17 +101,20 @@ internal static class HarmonyPatchResolver
                 mergedSpec.MethodType == HarmonyMethodType.Async ||
                 mergedSpec.HasDynamicOrUnresolvableSpec;
 
+            var hasExplicitBlankName = HasExplicitBlankMethodName(mergedSpec);
+
             var skipTargetValidation =
                 skipAll ||
                 hasTargetMethod ||
                 hasTargetMethods ||
                 kind == PatchKind.Transpiler ||
                 kind == PatchKind.ReversePatch ||
-                mergedSpec.MethodType == HarmonyMethodType.Enumerator ||
-                mergedSpec.MethodType == HarmonyMethodType.Async ||
                 mergedSpec.HasDynamicOrUnresolvableSpec ||
                 mergedSpec.DeclaringType == null ||
-                !HasRequiredMemberName(mergedSpec);
+                (!hasExplicitBlankName &&
+                 (mergedSpec.MethodType == HarmonyMethodType.Enumerator ||
+                  mergedSpec.MethodType == HarmonyMethodType.Async ||
+                  !HasRequiredMemberName(mergedSpec)));
 
             var target = skipTargetValidation
                 ? new ResolvedPatchTarget(
@@ -123,7 +126,17 @@ internal static class HarmonyPatchResolver
                     mergedSpec.MethodType,
                     GetMemberDisplayName(mergedSpec),
                     false)
-                : ResolveTarget(mergedSpec, compilation);
+                : hasExplicitBlankName
+                    ? new ResolvedPatchTarget(
+                        TargetResolutionStatus.NotFound,
+                        mergedSpec.DeclaringType,
+                        IsUnboundGeneric(mergedSpec.DeclaringType),
+                        null,
+                        null,
+                        mergedSpec.MethodType,
+                        GetMemberDisplayName(mergedSpec),
+                        false)
+                    : ResolveTarget(mergedSpec, compilation);
 
             patchMethods.Add(new HarmonyPatchMethodInfo(
                 method,
@@ -164,6 +177,24 @@ internal static class HarmonyPatchResolver
         var classInfo = AnalyzePatchClass(method.ContainingType, compilation, cancellationToken);
         return Enumerable.FirstOrDefault(classInfo.PatchMethods,
             pm => SymbolEqualityComparer.Default.Equals(pm.Method, method));
+    }
+
+    private static bool IsMethodTypeRequiringName(HarmonyMethodType methodType)
+    {
+        return methodType is
+            HarmonyMethodType.Normal or
+            HarmonyMethodType.Getter or
+            HarmonyMethodType.Setter or
+            HarmonyMethodType.Enumerator or
+            HarmonyMethodType.Async;
+    }
+
+    private static bool HasExplicitBlankMethodName(MergedPatchSpec spec)
+    {
+        return spec.MethodNameSpecified &&
+               spec.MethodName != null &&
+               string.IsNullOrWhiteSpace(spec.MethodName) &&
+               IsMethodTypeRequiringName(spec.MethodType);
     }
 
     private static bool HasRequiredMemberName(MergedPatchSpec spec)
