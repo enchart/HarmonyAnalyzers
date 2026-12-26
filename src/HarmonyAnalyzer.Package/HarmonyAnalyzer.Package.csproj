@@ -1,10 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
-    <PackageId>HarmonyAnalyzer</PackageId>
+    <PackageId>Enchart.Harmony.Analyzers</PackageId>
     <Version>1.0.0</Version>
-    <Authors>HarmonyAnalyzers</Authors>
-    <Description>Roslyn diagnostic analyzer, code fixes, and incremental source generator for Harmony 2 / HarmonyX.</Description>
+    <Authors>enchart</Authors>
+    <Description>Roslyn analyzers, code fixes, refactorings, target string completions, and static patch registration source generator for Harmony 2 and HarmonyX, including private member resolution in unpublicized external assemblies.</Description>
+    <PackageTags>harmony;harmonyx;roslyn;analyzer;codefix;source-generator;unity;modding;bepinex</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/enchart/HarmonyAnalyzers</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/enchart/HarmonyAnalyzers</PackageProjectUrl>
+    <RepositoryType>git</RepositoryType>
     <DevelopmentDependency>true</DevelopmentDependency>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
@@ -17,6 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
     <None Include="..\HarmonyAnalyzer\bin\$(Configuration)\netstandard2.0\HarmonyAnalyzer.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <None Include="..\HarmonyAnalyzer.CodeFixes\bin\$(Configuration)\netstandard2.0\HarmonyAnalyzer.CodeFixes.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
