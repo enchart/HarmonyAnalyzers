@@ -179,6 +179,228 @@ internal static class HarmonyPatchResolver
             pm => SymbolEqualityComparer.Default.Equals(pm.Method, method));
     }
 
+    public static MergedPatchSpec ResolvePatchSpecForSymbol(
+        ISymbol symbol,
+        Compilation compilation,
+        CancellationToken cancellationToken = default)
+    {
+        var spec = new MergedPatchSpec();
+        if (symbol is IMethodSymbol { ContainingType: { } containingType })
+            ApplyHarmonyPatchAttributes(containingType, compilation, spec, cancellationToken);
+
+        ApplyHarmonyPatchAttributes(symbol, compilation, spec, cancellationToken);
+        return spec;
+    }
+
+    public static ImmutableArray<TargetMemberCandidate> EnumerateTargetMethods(
+        INamedTypeSymbol targetType,
+        Compilation compilation,
+        CancellationToken cancellationToken = default)
+    {
+        var searchType = targetType.IsUnboundGenericType ? targetType.OriginalDefinition : targetType;
+        var useFallback = compilation.Options.MetadataImportOptions != MetadataImportOptions.All;
+        var byName =
+            new Dictionary<string, (INamedTypeSymbol DeclaringType, bool IsDeclaredOnTarget, Accessibility Accessibility
+                , int OverloadCount, bool HasOverride)>(StringComparer.Ordinal);
+
+        var isFirst = true;
+        foreach (var current in EnumerateCompletionTypeHierarchy(searchType))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var isDeclaredOnTarget = isFirst;
+            isFirst = false;
+
+            if (useFallback &&
+                RawMetadataMemberResolver.IsExternalAssemblyType(current, compilation) &&
+                RawMetadataMemberResolver.TryEnumerateMethods(current, compilation, out var rawMethods))
+            {
+                foreach (var rawMethod in rawMethods)
+                    AddMethodCandidate(byName, rawMethod.Name, current, isDeclaredOnTarget, rawMethod.Accessibility,
+                        rawMethod.IsOverride, rawMethod.IsVirtual);
+
+                continue;
+            }
+
+            foreach (var member in current.GetMembers())
+            {
+                if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary, IsImplicitlyDeclared: false } method)
+                    continue;
+
+                if (RawMetadataMemberResolver.IsExcludedMethodName(method.Name))
+                    continue;
+
+                var isVirtual = method.IsVirtual || method.IsOverride || method.IsAbstract;
+                AddMethodCandidate(byName, method.Name, current, isDeclaredOnTarget, method.DeclaredAccessibility,
+                    method.IsOverride, isVirtual);
+            }
+        }
+
+        var builder = ImmutableArray.CreateBuilder<TargetMemberCandidate>(byName.Count);
+        foreach (var kvp in byName)
+        {
+            var info = kvp.Value;
+            builder.Add(new TargetMemberCandidate(
+                kvp.Key,
+                TargetMemberKind.Method,
+                info.DeclaringType,
+                info.IsDeclaredOnTarget,
+                info.Accessibility,
+                info.OverloadCount));
+        }
+
+        return builder.MoveToImmutable();
+    }
+
+    public static ImmutableArray<TargetMemberCandidate> EnumerateTargetProperties(
+        INamedTypeSymbol targetType,
+        Compilation compilation,
+        CancellationToken cancellationToken = default)
+    {
+        var searchType = targetType.IsUnboundGenericType ? targetType.OriginalDefinition : targetType;
+        var useFallback = compilation.Options.MetadataImportOptions != MetadataImportOptions.All;
+        var byName =
+            new Dictionary<string, (INamedTypeSymbol DeclaringType, bool IsDeclaredOnTarget, Accessibility Accessibility
+                , bool HasGetter, bool HasSetter)>(StringComparer.Ordinal);
+
+        var isFirst = true;
+        foreach (var current in EnumerateCompletionTypeHierarchy(searchType))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var isDeclaredOnTarget = isFirst;
+            isFirst = false;
+
+            if (useFallback &&
+                RawMetadataMemberResolver.IsExternalAssemblyType(current, compilation) &&
+                RawMetadataMemberResolver.TryEnumerateProperties(current, compilation, out var rawProperties))
+            {
+                foreach (var rawProp in rawProperties)
+                    AddPropertyCandidate(byName, rawProp.Name, current, isDeclaredOnTarget, rawProp.Accessibility,
+                        rawProp.HasGetter, rawProp.HasSetter);
+
+                continue;
+            }
+
+            foreach (var member in current.GetMembers())
+            {
+                if (member is not IPropertySymbol { IsImplicitlyDeclared: false } prop)
+                    continue;
+
+                var propName = prop.IsIndexer ? prop.MetadataName : prop.Name;
+                if (string.IsNullOrEmpty(propName) || propName.IndexOf('<') >= 0 || propName.IndexOf('>') >= 0)
+                    continue;
+
+                var hasGetter = prop.GetMethod != null;
+                var hasSetter = prop.SetMethod != null;
+                if (!hasGetter && !hasSetter)
+                    continue;
+
+                AddPropertyCandidate(byName, propName, current, isDeclaredOnTarget, prop.DeclaredAccessibility,
+                    hasGetter, hasSetter);
+            }
+        }
+
+        var builder = ImmutableArray.CreateBuilder<TargetMemberCandidate>(byName.Count);
+        foreach (var kvp in byName)
+        {
+            var info = kvp.Value;
+            builder.Add(new TargetMemberCandidate(
+                kvp.Key,
+                TargetMemberKind.Property,
+                info.DeclaringType,
+                info.IsDeclaredOnTarget,
+                info.Accessibility,
+                1,
+                info.HasGetter,
+                info.HasSetter));
+        }
+
+        return builder.MoveToImmutable();
+    }
+
+    private static void AddMethodCandidate(
+        Dictionary<string, (INamedTypeSymbol DeclaringType, bool IsDeclaredOnTarget, Accessibility Accessibility, int
+            OverloadCount, bool HasOverride)> byName,
+        string name,
+        INamedTypeSymbol declaringType,
+        bool isDeclaredOnTarget,
+        Accessibility accessibility,
+        bool isOverride,
+        bool isVirtual)
+    {
+        if (byName.TryGetValue(name, out var existing))
+        {
+            var sameDeclaringType = SymbolEqualityComparer.Default.Equals(existing.DeclaringType, declaringType);
+            var updatedAccessibility = sameDeclaringType
+                ? RawMetadataMemberResolver.GetHigherAccessibility(existing.Accessibility, accessibility)
+                : existing.Accessibility;
+            var isOverriddenBaseSlot = !sameDeclaringType && existing.HasOverride && isVirtual;
+            var updatedCount = isOverriddenBaseSlot
+                ? existing.OverloadCount
+                : existing.OverloadCount + 1;
+            byName[name] = (
+                existing.DeclaringType,
+                existing.IsDeclaredOnTarget,
+                updatedAccessibility,
+                updatedCount,
+                existing.HasOverride || isOverride);
+        }
+        else
+            byName.Add(name, (declaringType, isDeclaredOnTarget, accessibility, 1, isOverride));
+    }
+
+    private static void AddPropertyCandidate(
+        Dictionary<string, (INamedTypeSymbol DeclaringType, bool IsDeclaredOnTarget, Accessibility Accessibility, bool
+            HasGetter, bool HasSetter)> byName,
+        string name,
+        INamedTypeSymbol declaringType,
+        bool isDeclaredOnTarget,
+        Accessibility accessibility,
+        bool hasGetter,
+        bool hasSetter)
+    {
+        if (byName.TryGetValue(name, out var existing))
+        {
+            var sameDeclaringType = SymbolEqualityComparer.Default.Equals(existing.DeclaringType, declaringType);
+            var updatedAccessibility = sameDeclaringType
+                ? RawMetadataMemberResolver.GetHigherAccessibility(existing.Accessibility, accessibility)
+                : existing.Accessibility;
+            byName[name] = (
+                existing.DeclaringType,
+                existing.IsDeclaredOnTarget,
+                updatedAccessibility,
+                existing.HasGetter || hasGetter,
+                existing.HasSetter || hasSetter);
+        }
+        else
+            byName.Add(name, (declaringType, isDeclaredOnTarget, accessibility, hasGetter, hasSetter));
+    }
+
+    private static IEnumerable<INamedTypeSymbol> EnumerateCompletionTypeHierarchy(INamedTypeSymbol targetType)
+    {
+        var targetIsObject = targetType.SpecialType == SpecialType.System_Object;
+        var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        var current = targetType;
+        while (current != null)
+        {
+            if (!targetIsObject && current.SpecialType == SpecialType.System_Object)
+                break;
+
+            if (visited.Add(current))
+                yield return current;
+
+            current = current.BaseType;
+        }
+
+        if (targetType.TypeKind != TypeKind.Interface)
+            yield break;
+
+        foreach (var iface in targetType.AllInterfaces)
+            if (visited.Add(iface))
+                yield return iface;
+    }
+
     private static bool IsMethodTypeRequiringName(HarmonyMethodType methodType)
     {
         return methodType is

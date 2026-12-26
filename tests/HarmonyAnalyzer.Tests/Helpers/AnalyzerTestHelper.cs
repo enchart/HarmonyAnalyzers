@@ -301,9 +301,9 @@ public static class AnalyzerTestHelper
         return (generatedText, generatorDiagnostics, outputDiagnostics);
     }
 
-    private static (AdhocWorkspace Workspace, Document Document) CreateWorkspaceDocument(
+    public static (AdhocWorkspace Workspace, Document Document) CreateWorkspaceDocument(
         string source,
-        bool includePatchCategory,
+        bool includePatchCategory = false,
         IEnumerable<MetadataReference>? additionalReferences = null)
     {
         var workspace = new AdhocWorkspace();

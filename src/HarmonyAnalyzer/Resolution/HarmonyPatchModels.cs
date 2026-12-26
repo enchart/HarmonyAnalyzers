@@ -250,3 +250,29 @@ internal sealed class AvailableParameterCandidate(
     public string? FallbackNamespace { get; } = fallbackNamespace;
     public string Description { get; } = description;
 }
+
+internal enum TargetMemberKind
+{
+    Method = 0,
+    Property = 1
+}
+
+internal sealed class TargetMemberCandidate(
+    string name,
+    TargetMemberKind kind,
+    INamedTypeSymbol declaringType,
+    bool isDeclaredOnTargetType,
+    Accessibility accessibility,
+    int overloadCount,
+    bool hasGetter = false,
+    bool hasSetter = false)
+{
+    public string Name { get; } = name;
+    public TargetMemberKind Kind { get; } = kind;
+    public INamedTypeSymbol DeclaringType { get; } = declaringType;
+    public bool IsDeclaredOnTargetType { get; } = isDeclaredOnTargetType;
+    public Accessibility Accessibility { get; } = accessibility;
+    public int OverloadCount { get; } = overloadCount;
+    public bool HasGetter { get; } = hasGetter;
+    public bool HasSetter { get; } = hasSetter;
+}

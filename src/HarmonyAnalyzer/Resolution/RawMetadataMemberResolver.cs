@@ -305,6 +305,122 @@ internal static class RawMetadataMemberResolver
         return results;
     }
 
+    public static bool TryEnumerateMethods(
+        INamedTypeSymbol declaringType,
+        Compilation compilation,
+        out List<RawMethodInfo> methods)
+    {
+        methods = new List<RawMethodInfo>();
+        if (!TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
+            return false;
+
+        var typeDef = reader.GetTypeDefinition(typeHandle);
+        foreach (var methodHandle in typeDef.GetMethods())
+        {
+            var methodDef = reader.GetMethodDefinition(methodHandle);
+            if ((methodDef.Attributes & (MethodAttributes.SpecialName | MethodAttributes.RTSpecialName)) != 0)
+                continue;
+
+            var name = reader.GetString(methodDef.Name);
+            if (IsExcludedMethodName(name))
+                continue;
+
+            var accessibility = MapMethodAccessibility(methodDef.Attributes);
+            var isVirtual = (methodDef.Attributes & MethodAttributes.Virtual) != 0;
+            var isOverride = isVirtual && (methodDef.Attributes & MethodAttributes.NewSlot) == 0;
+            methods.Add(new RawMethodInfo(name, accessibility, isOverride, isVirtual));
+        }
+
+        return true;
+    }
+
+    public static bool TryEnumerateProperties(
+        INamedTypeSymbol declaringType,
+        Compilation compilation,
+        out List<RawPropertyInfo> properties)
+    {
+        properties = new List<RawPropertyInfo>();
+        if (!TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
+            return false;
+
+        var typeDef = reader.GetTypeDefinition(typeHandle);
+        foreach (var propHandle in typeDef.GetProperties())
+        {
+            var propDef = reader.GetPropertyDefinition(propHandle);
+            var name = reader.GetString(propDef.Name);
+            if (string.IsNullOrEmpty(name) || name.IndexOf('<') >= 0 || name.IndexOf('>') >= 0)
+                continue;
+
+            var accessors = propDef.GetAccessors();
+            var hasGetter = !accessors.Getter.IsNil;
+            var hasSetter = !accessors.Setter.IsNil;
+            if (!hasGetter && !hasSetter)
+                continue;
+
+            var getterAcc = hasGetter
+                ? MapMethodAccessibility(reader.GetMethodDefinition(accessors.Getter).Attributes)
+                : Accessibility.NotApplicable;
+            var setterAcc = hasSetter
+                ? MapMethodAccessibility(reader.GetMethodDefinition(accessors.Setter).Attributes)
+                : Accessibility.NotApplicable;
+            var accessibility = GetHigherAccessibility(getterAcc, setterAcc);
+
+            properties.Add(new RawPropertyInfo(name, accessibility, hasGetter, hasSetter));
+        }
+
+        return true;
+    }
+
+    internal static bool IsExcludedMethodName(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return true;
+
+        if (string.Equals(name, ".ctor", StringComparison.Ordinal) ||
+            string.Equals(name, ".cctor", StringComparison.Ordinal))
+            return true;
+
+        if (name.StartsWith("get_", StringComparison.Ordinal) ||
+            name.StartsWith("set_", StringComparison.Ordinal) ||
+            name.StartsWith("add_", StringComparison.Ordinal) ||
+            name.StartsWith("remove_", StringComparison.Ordinal))
+            return true;
+
+        return name.IndexOf('<') >= 0 || name.IndexOf('>') >= 0;
+    }
+
+    private static Accessibility MapMethodAccessibility(MethodAttributes attributes)
+    {
+        return (attributes & MethodAttributes.MemberAccessMask) switch
+        {
+            MethodAttributes.Public => Accessibility.Public,
+            MethodAttributes.Family => Accessibility.Protected,
+            MethodAttributes.Assembly => Accessibility.Internal,
+            MethodAttributes.FamORAssem => Accessibility.ProtectedOrInternal,
+            MethodAttributes.FamANDAssem => Accessibility.ProtectedAndInternal,
+            _ => Accessibility.Private
+        };
+    }
+
+    internal static Accessibility GetHigherAccessibility(Accessibility a, Accessibility b)
+    {
+        return GetAccessibilityRank(a) >= GetAccessibilityRank(b) ? a : b;
+    }
+
+    private static int GetAccessibilityRank(Accessibility accessibility)
+    {
+        return accessibility switch
+        {
+            Accessibility.Public => 6,
+            Accessibility.ProtectedOrInternal => 5,
+            Accessibility.Internal => 4,
+            Accessibility.Protected => 3,
+            Accessibility.ProtectedAndInternal => 2,
+            Accessibility.Private => 1,
+            _ => 0
+        };
+    }
+
     public static ResolvedTargetField? FindField(
         INamedTypeSymbol declaringType,
         string fieldName,
@@ -654,6 +770,22 @@ internal static class RawMetadataMemberResolver
         }
 
         return false;
+    }
+
+    public readonly struct RawMethodInfo(string name, Accessibility accessibility, bool isOverride, bool isVirtual)
+    {
+        public string Name { get; } = name;
+        public Accessibility Accessibility { get; } = accessibility;
+        public bool IsOverride { get; } = isOverride;
+        public bool IsVirtual { get; } = isVirtual;
+    }
+
+    public readonly struct RawPropertyInfo(string name, Accessibility accessibility, bool hasGetter, bool hasSetter)
+    {
+        public string Name { get; } = name;
+        public Accessibility Accessibility { get; } = accessibility;
+        public bool HasGetter { get; } = hasGetter;
+        public bool HasSetter { get; } = hasSetter;
     }
 
     private sealed class CompilationMetadataCache
