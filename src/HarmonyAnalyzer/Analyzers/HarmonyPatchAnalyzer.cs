@@ -21,7 +21,8 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         DiagnosticDescriptors.InvalidReturnType,
         DiagnosticDescriptors.InvalidInjectedParameter,
         DiagnosticDescriptors.MissingHarmonyPatchAttribute,
-        DiagnosticDescriptors.UseNameofInsteadOfString);
+        DiagnosticDescriptors.UseNameofInsteadOfString,
+        DiagnosticDescriptors.MethodTypeMismatch);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -249,6 +250,49 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                         kindLabel,
                         target.MemberDisplayName,
                         targetTypeName));
+                    continue;
+                }
+                case TargetResolutionStatus.MethodTypeMismatch:
+                {
+                    var targetTypeName =
+                        target.TargetType?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) ?? "?";
+                    if (target.MismatchKind == MethodTypeMismatchKind.PropertyWithoutMethodType)
+                    {
+                        var loc = GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
+                        var suggestion = (target.PropertyHasGetter, target.PropertyHasSetter) switch
+                        {
+                            (true, true) => "MethodType.Getter or MethodType.Setter",
+                            (true, false) => "MethodType.Getter",
+                            (false, true) => "MethodType.Setter",
+                            _ => "MethodType.Getter or MethodType.Setter"
+                        };
+                        var props = ImmutableDictionary.CreateBuilder<string, string?>();
+                        props.Add(DiagnosticPropertyKeys.MismatchKind,
+                            DiagnosticPropertyKeys.MismatchPropertyWithoutMethodType);
+                        props.Add(DiagnosticPropertyKeys.HasGetter, target.PropertyHasGetter ? "true" : "false");
+                        props.Add(DiagnosticPropertyKeys.HasSetter, target.PropertyHasSetter ? "true" : "false");
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DiagnosticDescriptors.MethodTypeMismatch,
+                            loc,
+                            props.ToImmutable(),
+                            $"'{target.MemberDisplayName}' is a property on type '{targetTypeName}'; specify {suggestion}"));
+                    }
+                    else if (target.MismatchKind == MethodTypeMismatchKind.MethodWithPropertyMethodType)
+                    {
+                        var loc = patchInfo.Spec.MethodTypeArgumentSyntax?.Expression.GetLocation()
+                                  ?? GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
+                        var methodTypeName = target.MethodType == HarmonyMethodType.Getter ? "Getter" : "Setter";
+                        var props = ImmutableDictionary.CreateBuilder<string, string?>();
+                        props.Add(DiagnosticPropertyKeys.MismatchKind,
+                            DiagnosticPropertyKeys.MismatchMethodWithPropertyMethodType);
+                        props.Add(DiagnosticPropertyKeys.MethodTypeName, methodTypeName);
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DiagnosticDescriptors.MethodTypeMismatch,
+                            loc,
+                            props.ToImmutable(),
+                            $"'{target.MemberDisplayName}' is a method on type '{targetTypeName}', not a property; remove MethodType.{methodTypeName}"));
+                    }
+
                     continue;
                 }
             }

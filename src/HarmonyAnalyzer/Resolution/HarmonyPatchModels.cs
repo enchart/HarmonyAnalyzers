@@ -39,7 +39,15 @@ internal enum TargetResolutionStatus
     Resolved = 1,
     NotFound = 2,
     Ambiguous = 3,
-    NotFoundInReferenceAssembly = 4
+    NotFoundInReferenceAssembly = 4,
+    MethodTypeMismatch = 5
+}
+
+internal enum MethodTypeMismatchKind
+{
+    None = 0,
+    PropertyWithoutMethodType = 1,
+    MethodWithPropertyMethodType = 2
 }
 
 internal sealed class MergedPatchSpec
@@ -52,6 +60,7 @@ internal sealed class MergedPatchSpec
     public ImmutableArray<ITypeSymbol>? ArgumentTypes { get; set; }
     public ImmutableArray<HarmonyArgumentType>? ArgumentVariations { get; set; }
     public AttributeArgumentSyntax? MethodNameArgumentSyntax { get; set; }
+    public AttributeArgumentSyntax? MethodTypeArgumentSyntax { get; set; }
     public AttributeSyntax? TargetAttributeSyntax { get; set; }
     public bool HasDynamicOrUnresolvableSpec { get; set; }
     public bool HasAnyPatchAttribute { get; set; }
@@ -68,6 +77,7 @@ internal sealed class MergedPatchSpec
             ArgumentTypes = ArgumentTypes,
             ArgumentVariations = ArgumentVariations,
             MethodNameArgumentSyntax = MethodNameArgumentSyntax,
+            MethodTypeArgumentSyntax = MethodTypeArgumentSyntax,
             TargetAttributeSyntax = TargetAttributeSyntax,
             HasDynamicOrUnresolvableSpec = HasDynamicOrUnresolvableSpec,
             HasAnyPatchAttribute = HasAnyPatchAttribute
@@ -172,7 +182,10 @@ internal sealed class ResolvedPatchTarget(
     IPropertySymbol? property,
     HarmonyMethodType methodType,
     string memberDisplayName,
-    bool isOverloaded)
+    bool isOverloaded,
+    MethodTypeMismatchKind mismatchKind = MethodTypeMismatchKind.None,
+    bool propertyHasGetter = false,
+    bool propertyHasSetter = false)
 {
     public TargetResolutionStatus Status { get; } = status;
     public ITypeSymbol? TargetType { get; } = targetType;
@@ -182,6 +195,9 @@ internal sealed class ResolvedPatchTarget(
     public HarmonyMethodType MethodType { get; } = methodType;
     public string MemberDisplayName { get; } = memberDisplayName;
     public bool IsOverloaded { get; } = isOverloaded;
+    public MethodTypeMismatchKind MismatchKind { get; } = mismatchKind;
+    public bool PropertyHasGetter { get; } = propertyHasGetter;
+    public bool PropertyHasSetter { get; } = propertyHasSetter;
 }
 
 internal sealed class HarmonyPatchMethodInfo(
@@ -260,7 +276,7 @@ internal enum TargetMemberKind
 internal sealed class TargetMemberCandidate(
     string name,
     TargetMemberKind kind,
-    INamedTypeSymbol declaringType,
+    string declaringTypeName,
     bool isDeclaredOnTargetType,
     Accessibility accessibility,
     int overloadCount,
@@ -269,7 +285,7 @@ internal sealed class TargetMemberCandidate(
 {
     public string Name { get; } = name;
     public TargetMemberKind Kind { get; } = kind;
-    public INamedTypeSymbol DeclaringType { get; } = declaringType;
+    public string DeclaringTypeName { get; } = declaringTypeName;
     public bool IsDeclaredOnTargetType { get; } = isDeclaredOnTargetType;
     public Accessibility Accessibility { get; } = accessibility;
     public int OverloadCount { get; } = overloadCount;

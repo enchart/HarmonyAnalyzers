@@ -372,6 +372,89 @@ public class CompletionProviderTests
         Assert.Empty(plainItems);
     }
 
+    [Theory]
+    [InlineData("\"$$\"", "")]
+    [InlineData("\"Ca$$\"", "Ca")]
+    [InlineData("\"$$Ca\"", "Ca")]
+    [InlineData("\"C$$a\"", "Ca")]
+    public async Task CompletionListSpan_ExcludesQuotes_AtAllPositionsInsideLiteral(string literalWithCaret,
+        string expectedInnerText)
+    {
+        var sourceWithCaret = $$"""
+                                using HarmonyLib;
+
+                                public class Target
+                                {
+                                    public void Calculate() { }
+                                    private void CacheResult() { }
+                                }
+
+                                [HarmonyPatch(typeof(Target), {{literalWithCaret}})]
+                                public static class SpanPatch
+                                {
+                                    static void Prefix() { }
+                                }
+                                """;
+
+        var markerIndex = sourceWithCaret.IndexOf("$$", StringComparison.Ordinal);
+        var source = sourceWithCaret.Remove(markerIndex, 2);
+        var (workspace, document) = AnalyzerTestHelper.CreateWorkspaceDocument(source);
+        using (workspace)
+        {
+            var provider = new HarmonyTargetCompletionProvider();
+            var context = CreateCompletionContext(provider, document, markerIndex, workspace);
+            await provider.ProvideCompletionsAsync(context);
+
+            var items = GetItemsFromContext(context);
+            Assert.Contains(items, i => i.DisplayText == "Calculate");
+            Assert.Contains(items, i => i.DisplayText == "CacheResult");
+
+            var actualInnerText = source.Substring(context.CompletionListSpan.Start, context.CompletionListSpan.Length);
+            Assert.Equal(expectedInnerText, actualInnerText);
+        }
+    }
+
+    [Fact]
+    public async Task RepeatedCompletionCalls_ReturnConsistentCachedResults()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(ExternalWidgetSource, "ExternalUI");
+
+        const string sourceWithCaret = """
+                                       using HarmonyLib;
+                                       using ExternalUI;
+
+                                       [HarmonyPatch(typeof(TextMeshProUGUI), "$$")]
+                                       public static class CachedPatch
+                                       {
+                                           static void Prefix() { }
+                                       }
+                                       """;
+
+        var markerIndex = sourceWithCaret.IndexOf("$$", StringComparison.Ordinal);
+        var source = sourceWithCaret.Remove(markerIndex, 2);
+        var (workspace, document) = AnalyzerTestHelper.CreateWorkspaceDocument(source, additionalReferences: [extRef]);
+        using (workspace)
+        {
+            var provider = new HarmonyTargetCompletionProvider();
+
+            var ctx1 = CreateCompletionContext(provider, document, markerIndex, workspace);
+            await provider.ProvideCompletionsAsync(ctx1);
+            var items1 = GetItemsFromContext(ctx1);
+
+            var ctx2 = CreateCompletionContext(provider, document, markerIndex, workspace);
+            await provider.ProvideCompletionsAsync(ctx2);
+            var items2 = GetItemsFromContext(ctx2);
+
+            Assert.NotEmpty(items1);
+            Assert.Equal(
+                items1.Select(i =>
+                    (i.DisplayText, i.SortText, i.Properties["DeclaringType"], i.Properties["OverloadCount"])),
+                items2.Select(i =>
+                    (i.DisplayText, i.SortText, i.Properties["DeclaringType"], i.Properties["OverloadCount"])));
+            Assert.Equal(ctx1.CompletionListSpan, ctx2.CompletionListSpan);
+        }
+    }
+
     [Fact]
     public void ShouldTriggerCompletion_MatchesExpectedTriggers()
     {

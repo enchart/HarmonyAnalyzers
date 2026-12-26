@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 
 namespace HarmonyAnalyzer.Resolution;
@@ -308,7 +309,8 @@ internal static class RawMetadataMemberResolver
     public static bool TryEnumerateMethods(
         INamedTypeSymbol declaringType,
         Compilation compilation,
-        out List<RawMethodInfo> methods)
+        out List<RawMethodInfo> methods,
+        CancellationToken cancellationToken = default)
     {
         methods = new List<RawMethodInfo>();
         if (!TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
@@ -317,6 +319,8 @@ internal static class RawMetadataMemberResolver
         var typeDef = reader.GetTypeDefinition(typeHandle);
         foreach (var methodHandle in typeDef.GetMethods())
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var methodDef = reader.GetMethodDefinition(methodHandle);
             if ((methodDef.Attributes & (MethodAttributes.SpecialName | MethodAttributes.RTSpecialName)) != 0)
                 continue;
@@ -337,7 +341,8 @@ internal static class RawMetadataMemberResolver
     public static bool TryEnumerateProperties(
         INamedTypeSymbol declaringType,
         Compilation compilation,
-        out List<RawPropertyInfo> properties)
+        out List<RawPropertyInfo> properties,
+        CancellationToken cancellationToken = default)
     {
         properties = new List<RawPropertyInfo>();
         if (!TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
@@ -346,6 +351,8 @@ internal static class RawMetadataMemberResolver
         var typeDef = reader.GetTypeDefinition(typeHandle);
         foreach (var propHandle in typeDef.GetProperties())
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var propDef = reader.GetPropertyDefinition(propHandle);
             var name = reader.GetString(propDef.Name);
             if (string.IsNullOrEmpty(name) || name.IndexOf('<') >= 0 || name.IndexOf('>') >= 0)
@@ -369,6 +376,94 @@ internal static class RawMetadataMemberResolver
         }
 
         return true;
+    }
+
+    public static bool TryFindPropertyAccessors(
+        INamedTypeSymbol declaringType,
+        string propertyName,
+        Compilation compilation,
+        out bool hasGetter,
+        out bool hasSetter)
+    {
+        hasGetter = false;
+        hasSetter = false;
+
+        if (string.IsNullOrEmpty(propertyName) ||
+            !TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
+            return false;
+
+        var typeDef = reader.GetTypeDefinition(typeHandle);
+        foreach (var propHandle in typeDef.GetProperties())
+        {
+            var propDef = reader.GetPropertyDefinition(propHandle);
+            if (!reader.StringComparer.Equals(propDef.Name, propertyName))
+                continue;
+
+            var accessors = propDef.GetAccessors();
+            hasGetter |= !accessors.Getter.IsNil;
+            hasSetter |= !accessors.Setter.IsNil;
+        }
+
+        return hasGetter || hasSetter;
+    }
+
+    public static bool HasNormalMethod(
+        INamedTypeSymbol declaringType,
+        string methodName,
+        Compilation compilation)
+    {
+        if (IsExcludedMethodName(methodName) ||
+            !TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
+            return false;
+
+        var typeDef = reader.GetTypeDefinition(typeHandle);
+        foreach (var methodHandle in typeDef.GetMethods())
+        {
+            var methodDef = reader.GetMethodDefinition(methodHandle);
+            if ((methodDef.Attributes & (MethodAttributes.SpecialName | MethodAttributes.RTSpecialName)) != 0)
+                continue;
+
+            if (reader.StringComparer.Equals(methodDef.Name, methodName))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static bool TryGetCachedTargetMethods(
+        Compilation compilation,
+        string typeKey,
+        out ImmutableArray<TargetMemberCandidate> methods)
+    {
+        var cache = Cache.GetValue(compilation, static _ => new CompilationMetadataCache());
+        return cache.TryGetTargetMethods(typeKey, out methods);
+    }
+
+    public static void CacheTargetMethods(
+        Compilation compilation,
+        string typeKey,
+        ImmutableArray<TargetMemberCandidate> methods)
+    {
+        var cache = Cache.GetValue(compilation, static _ => new CompilationMetadataCache());
+        cache.CacheTargetMethods(typeKey, methods);
+    }
+
+    public static bool TryGetCachedTargetProperties(
+        Compilation compilation,
+        string typeKey,
+        out ImmutableArray<TargetMemberCandidate> properties)
+    {
+        var cache = Cache.GetValue(compilation, static _ => new CompilationMetadataCache());
+        return cache.TryGetTargetProperties(typeKey, out properties);
+    }
+
+    public static void CacheTargetProperties(
+        Compilation compilation,
+        string typeKey,
+        ImmutableArray<TargetMemberCandidate> properties)
+    {
+        var cache = Cache.GetValue(compilation, static _ => new CompilationMetadataCache());
+        cache.CacheTargetProperties(typeKey, properties);
     }
 
     internal static bool IsExcludedMethodName(string name)
@@ -793,10 +888,36 @@ internal static class RawMetadataMemberResolver
         private readonly ConcurrentDictionary<MetadataId, Dictionary<string, TypeDefinitionHandle>> _rootTypesByModule =
             new();
 
+        private readonly ConcurrentDictionary<string, ImmutableArray<TargetMemberCandidate>> _targetMethods =
+            new(StringComparer.Ordinal);
+
+        private readonly ConcurrentDictionary<string, ImmutableArray<TargetMemberCandidate>> _targetProperties =
+            new(StringComparer.Ordinal);
+
         public Dictionary<string, TypeDefinitionHandle> GetOrBuildRootTypeMap(MetadataId moduleId,
             MetadataReader reader)
         {
             return _rootTypesByModule.GetOrAdd(moduleId, _ => BuildRootTypeMap(reader));
+        }
+
+        public bool TryGetTargetMethods(string typeKey, out ImmutableArray<TargetMemberCandidate> methods)
+        {
+            return _targetMethods.TryGetValue(typeKey, out methods);
+        }
+
+        public void CacheTargetMethods(string typeKey, ImmutableArray<TargetMemberCandidate> methods)
+        {
+            _targetMethods.TryAdd(typeKey, methods);
+        }
+
+        public bool TryGetTargetProperties(string typeKey, out ImmutableArray<TargetMemberCandidate> properties)
+        {
+            return _targetProperties.TryGetValue(typeKey, out properties);
+        }
+
+        public void CacheTargetProperties(string typeKey, ImmutableArray<TargetMemberCandidate> properties)
+        {
+            _targetProperties.TryAdd(typeKey, properties);
         }
 
         private static Dictionary<string, TypeDefinitionHandle> BuildRootTypeMap(MetadataReader reader)

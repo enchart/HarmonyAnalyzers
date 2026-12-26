@@ -57,7 +57,8 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
             attrArg.Parent is not AttributeArgumentListSyntax argList ||
             argList.Parent is not AttributeSyntax attrSyntax ||
             attrSyntax.Parent is not AttributeListSyntax attrList ||
-            attrList.Parent is not (TypeDeclarationSyntax or MethodDeclarationSyntax))
+            attrList.Parent is not (TypeDeclarationSyntax or MethodDeclarationSyntax) ||
+            !IsPotentialHarmonyPatchAttributeName(attrSyntax.Name))
             return;
 
         var semanticModel = await context.Document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
@@ -111,6 +112,8 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
 
         foreach (var candidate in candidates)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (spec.MethodType == HarmonyMethodType.Getter && !candidate.HasGetter)
                 continue;
 
@@ -180,7 +183,7 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
         if (text.Length < prefixLength)
             return false;
 
-        var hasClosingQuote = text.Length > prefixLength && text[text.Length - 1] == '"';
+        var hasClosingQuote = HasClosingQuote(text, prefixLength);
         contentStart = token.SpanStart + prefixLength;
         contentEnd = hasClosingQuote ? token.Span.End - 1 : token.Span.End;
 
@@ -189,6 +192,39 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
 
         literal = lit;
         return true;
+    }
+
+    private static bool HasClosingQuote(string text, int prefixLength)
+    {
+        if (text.Length <= prefixLength || text[text.Length - 1] != '"')
+            return false;
+
+        // For regular (non-verbatim) string literals, an odd number of trailing backslashes escapes the quote.
+        if (prefixLength == 1)
+        {
+            var backslashes = 0;
+            for (var i = text.Length - 2; i >= prefixLength && text[i] == '\\'; i--)
+                backslashes++;
+
+            if ((backslashes & 1) != 0)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsPotentialHarmonyPatchAttributeName(NameSyntax name)
+    {
+        var simpleName = name switch
+        {
+            IdentifierNameSyntax id => id.Identifier.ValueText,
+            QualifiedNameSyntax qual => qual.Right.Identifier.ValueText,
+            AliasQualifiedNameSyntax alias => alias.Name.Identifier.ValueText,
+            _ => null
+        };
+
+        return string.Equals(simpleName, "HarmonyPatch", StringComparison.Ordinal) ||
+               string.Equals(simpleName, "HarmonyPatchAttribute", StringComparison.Ordinal);
     }
 
     private static bool IsHarmonyPatchAttribute(
@@ -308,8 +344,7 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
         var properties = ImmutableDictionary.CreateBuilder<string, string>();
         properties.Add(PropKind, candidate.Kind == TargetMemberKind.Property ? "property" : "method");
         properties.Add(PropAccessibility, FormatAccessibility(candidate.Accessibility));
-        properties.Add(PropDeclaringType,
-            candidate.DeclaringType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+        properties.Add(PropDeclaringType, candidate.DeclaringTypeName);
 
         if (candidate.Kind == TargetMemberKind.Property)
         {

@@ -56,4 +56,10 @@ internal static class DiagnosticDescriptors
         "Use 'nameof({0}.{1})' instead of string literal \"{1}\"", StyleCategory,
         DiagnosticSeverity.Info, true,
         "Prefer nameof(...) when referencing accessible target members in [HarmonyPatch].");
+
+    public static readonly DiagnosticDescriptor MethodTypeMismatch = new(
+        DiagnosticIds.MethodTypeMismatch, "MethodType mismatch for target member",
+        "{0}", UsageCategory,
+        DiagnosticSeverity.Error, true,
+        "Property targets require MethodType.Getter or MethodType.Setter, and normal method targets must not specify MethodType.Getter or MethodType.Setter.");
 }

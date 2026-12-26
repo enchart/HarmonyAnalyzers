@@ -198,6 +198,10 @@ internal static class HarmonyPatchResolver
         CancellationToken cancellationToken = default)
     {
         var searchType = targetType.IsUnboundGenericType ? targetType.OriginalDefinition : targetType;
+        var cacheKey = BuildTargetTypeCacheKey(searchType);
+        if (RawMetadataMemberResolver.TryGetCachedTargetMethods(compilation, cacheKey, out var cached))
+            return cached;
+
         var useFallback = compilation.Options.MetadataImportOptions != MetadataImportOptions.All;
         var byName =
             new Dictionary<string, (INamedTypeSymbol DeclaringType, bool IsDeclaredOnTarget, Accessibility Accessibility
@@ -213,17 +217,23 @@ internal static class HarmonyPatchResolver
 
             if (useFallback &&
                 RawMetadataMemberResolver.IsExternalAssemblyType(current, compilation) &&
-                RawMetadataMemberResolver.TryEnumerateMethods(current, compilation, out var rawMethods))
+                RawMetadataMemberResolver.TryEnumerateMethods(current, compilation, out var rawMethods,
+                    cancellationToken))
             {
                 foreach (var rawMethod in rawMethods)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
                     AddMethodCandidate(byName, rawMethod.Name, current, isDeclaredOnTarget, rawMethod.Accessibility,
                         rawMethod.IsOverride, rawMethod.IsVirtual);
+                }
 
                 continue;
             }
 
             foreach (var member in current.GetMembers())
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary, IsImplicitlyDeclared: false } method)
                     continue;
 
@@ -239,17 +249,21 @@ internal static class HarmonyPatchResolver
         var builder = ImmutableArray.CreateBuilder<TargetMemberCandidate>(byName.Count);
         foreach (var kvp in byName)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var info = kvp.Value;
             builder.Add(new TargetMemberCandidate(
                 kvp.Key,
                 TargetMemberKind.Method,
-                info.DeclaringType,
+                info.DeclaringType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
                 info.IsDeclaredOnTarget,
                 info.Accessibility,
                 info.OverloadCount));
         }
 
-        return builder.MoveToImmutable();
+        var result = builder.MoveToImmutable();
+        RawMetadataMemberResolver.CacheTargetMethods(compilation, cacheKey, result);
+        return result;
     }
 
     public static ImmutableArray<TargetMemberCandidate> EnumerateTargetProperties(
@@ -258,6 +272,10 @@ internal static class HarmonyPatchResolver
         CancellationToken cancellationToken = default)
     {
         var searchType = targetType.IsUnboundGenericType ? targetType.OriginalDefinition : targetType;
+        var cacheKey = BuildTargetTypeCacheKey(searchType);
+        if (RawMetadataMemberResolver.TryGetCachedTargetProperties(compilation, cacheKey, out var cached))
+            return cached;
+
         var useFallback = compilation.Options.MetadataImportOptions != MetadataImportOptions.All;
         var byName =
             new Dictionary<string, (INamedTypeSymbol DeclaringType, bool IsDeclaredOnTarget, Accessibility Accessibility
@@ -273,17 +291,23 @@ internal static class HarmonyPatchResolver
 
             if (useFallback &&
                 RawMetadataMemberResolver.IsExternalAssemblyType(current, compilation) &&
-                RawMetadataMemberResolver.TryEnumerateProperties(current, compilation, out var rawProperties))
+                RawMetadataMemberResolver.TryEnumerateProperties(current, compilation, out var rawProperties,
+                    cancellationToken))
             {
                 foreach (var rawProp in rawProperties)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
                     AddPropertyCandidate(byName, rawProp.Name, current, isDeclaredOnTarget, rawProp.Accessibility,
                         rawProp.HasGetter, rawProp.HasSetter);
+                }
 
                 continue;
             }
 
             foreach (var member in current.GetMembers())
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (member is not IPropertySymbol { IsImplicitlyDeclared: false } prop)
                     continue;
 
@@ -304,11 +328,13 @@ internal static class HarmonyPatchResolver
         var builder = ImmutableArray.CreateBuilder<TargetMemberCandidate>(byName.Count);
         foreach (var kvp in byName)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var info = kvp.Value;
             builder.Add(new TargetMemberCandidate(
                 kvp.Key,
                 TargetMemberKind.Property,
-                info.DeclaringType,
+                info.DeclaringType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
                 info.IsDeclaredOnTarget,
                 info.Accessibility,
                 1,
@@ -316,7 +342,16 @@ internal static class HarmonyPatchResolver
                 info.HasSetter));
         }
 
-        return builder.MoveToImmutable();
+        var result = builder.MoveToImmutable();
+        RawMetadataMemberResolver.CacheTargetProperties(compilation, cacheKey, result);
+        return result;
+    }
+
+    private static string BuildTargetTypeCacheKey(INamedTypeSymbol searchType)
+    {
+        var assemblyIdentity = searchType.ContainingAssembly?.Identity.ToString() ?? string.Empty;
+        var typeName = searchType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        return assemblyIdentity + "|" + typeName;
     }
 
     private static void AddMethodCandidate(
@@ -566,6 +601,8 @@ internal static class HarmonyPatchResolver
                             continue;
                         spec.MethodType = (HarmonyMethodType)Convert.ToInt32(arg.Value);
                         spec.MethodTypeSpecified = true;
+                        if (argSyntax != null)
+                            spec.MethodTypeArgumentSyntax = argSyntax;
                     }
                     else if (param.Type is IArrayTypeSymbol arrayType)
                     {
@@ -634,6 +671,7 @@ internal static class HarmonyPatchResolver
                         {
                             spec.MethodType = (HarmonyMethodType)Convert.ToInt32(named.Value.Value);
                             spec.MethodTypeSpecified = true;
+                            spec.MethodTypeArgumentSyntax = FindNamedArgumentSyntax(attrSyntax, "methodType");
                         }
 
                         break;
@@ -1066,6 +1104,18 @@ internal static class HarmonyPatchResolver
             }
         }
 
+        if (propName.Length > 0 && HasNormalMethod(searchType, propName, compilation))
+            return new ResolvedPatchTarget(
+                TargetResolutionStatus.MethodTypeMismatch,
+                targetType,
+                isUnboundGeneric,
+                null,
+                null,
+                methodType,
+                propName,
+                false,
+                MethodTypeMismatchKind.MethodWithPropertyMethodType);
+
         var notFoundStatus = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, true)
             ? TargetResolutionStatus.NotFoundInReferenceAssembly
             : TargetResolutionStatus.NotFound;
@@ -1198,11 +1248,102 @@ internal static class HarmonyPatchResolver
             }
         }
 
+        if (spec.MethodType == HarmonyMethodType.Normal &&
+            methodName.Length > 0 &&
+            TryFindPropertyInfo(searchType, methodName, compilation, out var hasGetter, out var hasSetter))
+            return new ResolvedPatchTarget(
+                TargetResolutionStatus.MethodTypeMismatch,
+                targetType,
+                isUnboundGeneric,
+                null,
+                null,
+                spec.MethodType,
+                methodName,
+                false,
+                MethodTypeMismatchKind.PropertyWithoutMethodType,
+                hasGetter,
+                hasSetter);
+
         var notFoundStatus = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, true)
             ? TargetResolutionStatus.NotFoundInReferenceAssembly
             : TargetResolutionStatus.NotFound;
         return new ResolvedPatchTarget(notFoundStatus, targetType, isUnboundGeneric, null, null, spec.MethodType,
             methodName, false);
+    }
+
+    private static bool TryFindPropertyInfo(
+        ITypeSymbol searchType,
+        string propertyName,
+        Compilation compilation,
+        out bool hasGetter,
+        out bool hasSetter)
+    {
+        hasGetter = false;
+        hasSetter = false;
+
+        var useFallback = RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation);
+
+        foreach (var current in EnumerateTypeHierarchy(searchType))
+        {
+            var levelHasGetter = false;
+            var levelHasSetter = false;
+
+            if (useFallback &&
+                current is INamedTypeSymbol namedCurrent &&
+                RawMetadataMemberResolver.IsExternalAssemblyType(namedCurrent, compilation) &&
+                RawMetadataMemberResolver.TryFindPropertyAccessors(namedCurrent, propertyName, compilation,
+                    out var rawGet, out var rawSet))
+            {
+                levelHasGetter = rawGet;
+                levelHasSetter = rawSet;
+            }
+            else
+                foreach (var member in current.GetMembers(propertyName))
+                    if (member is IPropertySymbol { IsIndexer: false } prop)
+                    {
+                        levelHasGetter |= prop.GetMethod != null;
+                        levelHasSetter |= prop.SetMethod != null;
+                    }
+
+            if (levelHasGetter || levelHasSetter)
+            {
+                hasGetter = levelHasGetter;
+                hasSetter = levelHasSetter;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasNormalMethod(
+        ITypeSymbol searchType,
+        string methodName,
+        Compilation compilation)
+    {
+        if (RawMetadataMemberResolver.IsExcludedMethodName(methodName))
+            return false;
+
+        var useFallback = RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation);
+
+        foreach (var current in EnumerateTypeHierarchy(searchType))
+        {
+            if (useFallback &&
+                current is INamedTypeSymbol namedCurrent &&
+                RawMetadataMemberResolver.IsExternalAssemblyType(namedCurrent, compilation))
+            {
+                if (RawMetadataMemberResolver.HasNormalMethod(namedCurrent, methodName, compilation))
+                    return true;
+
+                continue;
+            }
+
+            foreach (var member in current.GetMembers(methodName))
+                if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsImplicitlyDeclared: false })
+                    return true;
+        }
+
+        return false;
     }
 
     public static IEnumerable<ITypeSymbol> EnumerateTypeHierarchy(ITypeSymbol type)

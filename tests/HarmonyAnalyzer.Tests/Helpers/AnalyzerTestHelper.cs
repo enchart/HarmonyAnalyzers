@@ -121,9 +121,10 @@ public static class AnalyzerTestHelper
         string source,
         string diagnosticId,
         CodeFixProvider provider,
-        bool includePatchCategory = false)
+        bool includePatchCategory = false,
+        IEnumerable<MetadataReference>? additionalReferences = null)
     {
-        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory);
+        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory, additionalReferences);
         using (workspace)
         {
             var compilation = await document.Project.GetCompilationAsync();
@@ -151,9 +152,11 @@ public static class AnalyzerTestHelper
         string diagnosticId,
         CodeFixProvider provider,
         string? nestedActionTitle = null,
-        bool includePatchCategory = false)
+        bool includePatchCategory = false,
+        string? actionTitle = null,
+        IEnumerable<MetadataReference>? additionalReferences = null)
     {
-        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory);
+        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory, additionalReferences);
         using (workspace)
         {
             var compilation = await document.Project.GetCompilationAsync();
@@ -175,7 +178,11 @@ public static class AnalyzerTestHelper
             if (actions.Count == 0)
                 throw new InvalidOperationException($"No code actions registered for '{diagnosticId}'.");
 
-            var actionToApply = actions[0];
+            var actionToApply = actionTitle != null
+                ? actions.FirstOrDefault(a => a.Title == actionTitle)
+                  ?? throw new InvalidOperationException(
+                      $"Action '{actionTitle}' not found. Available: [{string.Join(", ", actions.Select(a => a.Title))}]")
+                : actions[0];
             if (nestedActionTitle != null)
             {
                 var nested = GetNestedActions(actionToApply);

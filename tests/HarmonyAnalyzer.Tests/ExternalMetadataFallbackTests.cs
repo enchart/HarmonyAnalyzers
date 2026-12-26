@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Threading.Tasks;
 using HarmonyAnalyzer.CodeFixes;
 using HarmonyAnalyzer.Tests.Helpers;
@@ -444,5 +445,108 @@ public class ExternalMetadataFallbackTests
             generated);
         Assert.DoesNotContain("nameof(global::ExternalGame.TextWidget.UpdateSubObjectPivot)", generated);
         Assert.DoesNotContain("nameof(global::ExternalGame.TextWidget.OverloadedSecret)", generated);
+    }
+
+    [Fact]
+    public async Task Harm010_ExternalPrivatePropertyAndMethod_DetectsAndFixesBidirectionally()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");
+        var provider = new FixMethodTypeCodeFixProvider();
+
+        // 1. Private read-write property without MethodType
+        const string propSource = """
+                                  using HarmonyLib;
+                                  using ExternalGame;
+
+                                  [HarmonyPatch(typeof(TextWidget), "SecretProp")]
+                                  public static class PropPatch
+                                  {
+                                      static void Prefix() { }
+                                  }
+                                  """;
+
+        var propDiags =
+            await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(propSource, additionalReferences: [extRef]);
+        Assert.Single(propDiags, d => d is { Id: "HARM010", Severity: DiagnosticSeverity.Error });
+        Assert.DoesNotContain(propDiags, d => d.Id == "HARM001");
+
+        var (propActions, _) =
+            await AnalyzerTestHelper.GetCodeActionsAsync(propSource, "HARM010", provider,
+                additionalReferences: [extRef]);
+        Assert.Equal(new[] { "Add 'MethodType.Getter'", "Add 'MethodType.Setter'" },
+            propActions.Select(a => a.Title).ToArray());
+
+        var fixedProp = await AnalyzerTestHelper.ApplyCodeFixAsync(
+            propSource,
+            "HARM010",
+            provider,
+            actionTitle: "Add 'MethodType.Getter'",
+            additionalReferences: [extRef]);
+        Assert.Contains("[HarmonyPatch(typeof(TextWidget), \"SecretProp\", MethodType.Getter)]", fixedProp);
+
+        // 2. Private method with MethodType.Getter
+        const string methodSource = """
+                                    using HarmonyLib;
+                                    using ExternalGame;
+
+                                    [HarmonyPatch(typeof(TextWidget), "UpdateSubObjectPivot", MethodType.Getter)]
+                                    public static class MethodPatch
+                                    {
+                                        static void Prefix() { }
+                                    }
+                                    """;
+
+        var methodDiags =
+            await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(methodSource, additionalReferences: [extRef]);
+        Assert.Single(methodDiags, d => d is { Id: "HARM010", Severity: DiagnosticSeverity.Error });
+        Assert.DoesNotContain(methodDiags, d => d.Id == "HARM001");
+
+        var (methodActions, _) =
+            await AnalyzerTestHelper.GetCodeActionsAsync(methodSource, "HARM010", provider,
+                additionalReferences: [extRef]);
+        Assert.Equal("Remove 'MethodType.Getter'", Assert.Single(methodActions).Title);
+
+        var fixedMethod = await AnalyzerTestHelper.ApplyCodeFixAsync(
+            methodSource,
+            "HARM010",
+            provider,
+            additionalReferences: [extRef]);
+        Assert.Contains("[HarmonyPatch(typeof(TextWidget), \"UpdateSubObjectPivot\")]", fixedMethod);
+    }
+
+    [Fact]
+    public async Task Harm010_ExternalPublicGetterPrivateSetter_DetectsBothAccessors()
+    {
+        const string mixedSource = """
+                                   namespace MixedLib
+                                   {
+                                       public class MixedWidget
+                                       {
+                                           public int Count { get; private set; }
+                                       }
+                                   }
+                                   """;
+
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(mixedSource, "MixedLib");
+        var provider = new FixMethodTypeCodeFixProvider();
+
+        const string source = """
+                              using HarmonyLib;
+                              using MixedLib;
+
+                              [HarmonyPatch(typeof(MixedWidget), "Count")]
+                              public static class MixedPatch
+                              {
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, additionalReferences: [extRef]);
+        Assert.Single(diags, d => d.Id == "HARM010");
+
+        var (actions, _) =
+            await AnalyzerTestHelper.GetCodeActionsAsync(source, "HARM010", provider, additionalReferences: [extRef]);
+        Assert.Equal(new[] { "Add 'MethodType.Getter'", "Add 'MethodType.Setter'" },
+            actions.Select(a => a.Title).ToArray());
     }
 }
