@@ -62,6 +62,35 @@ public class CodeFixTests
 
         Assert.Contains("[HarmonyPatch]", updated);
         Assert.Contains("public static class Patch", updated);
+        var postFixDiags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(updated);
+        Assert.DoesNotContain(postFixDiags, d => d.Id == "HARM008");
+    }
+
+    [Fact]
+    public async Task HARM008_AddsHarmonyPatchAttribute_AndUsingHarmonyLib_WhenMissing()
+    {
+        const string source = """
+                              public class Target
+                              {
+                                  public void Run() { }
+                              }
+
+                              public class UnmarkedPostfixPatch
+                              {
+                                  [HarmonyLib.HarmonyPostfix]
+                                  static void OnPostfix() { }
+                              }
+                              """;
+
+        var updated = await AnalyzerTestHelper.ApplyCodeFixAsync(
+            source,
+            "HARM008",
+            new AddHarmonyPatchAttributeCodeFixProvider());
+
+        Assert.Contains("using HarmonyLib;", updated);
+        Assert.Contains("[HarmonyPatch]", updated);
+        var postFixDiags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(updated);
+        Assert.DoesNotContain(postFixDiags, d => d.Id == "HARM008");
     }
 
     [Fact]

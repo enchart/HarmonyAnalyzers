@@ -157,6 +157,9 @@ public static class HarmonyStubs
                                         [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
                                         public class HarmonyOptional : Attribute { }
 
+                                        [AttributeUsage(AttributeTargets.Class)]
+                                        public class HarmonyPatchAll : Attribute { }
+
                                         [AttributeUsage(AttributeTargets.Method)]
                                         public class HarmonyInfix : Attribute { }
                                     }

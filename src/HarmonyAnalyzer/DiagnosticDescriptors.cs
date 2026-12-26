@@ -62,4 +62,10 @@ internal static class DiagnosticDescriptors
         "{0}", UsageCategory,
         DiagnosticSeverity.Error, true,
         "Property targets require MethodType.Getter or MethodType.Setter, and normal method targets must not specify MethodType.Getter or MethodType.Setter.");
+
+    public static readonly DiagnosticDescriptor DuplicateHarmonyPatchMetadata = new(
+        DiagnosticIds.DuplicateHarmonyPatchMetadata, "Duplicate Harmony patch metadata",
+        "Duplicate Harmony patch {0} specified on '{1}'; Harmony behavior with conflicting patch attributes is undefined",
+        UsageCategory, DiagnosticSeverity.Warning, true,
+        "Multiple [HarmonyPatch] attributes on the same symbol must not specify the same metadata kind.");
 }

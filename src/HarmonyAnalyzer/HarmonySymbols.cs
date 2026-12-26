@@ -87,6 +87,21 @@ internal static class HarmonySymbols
         HarmonyReversePatchAttribute
     ];
 
+    private static readonly HashSet<string> PatchMethodTriggerAttributes = new(StringComparer.Ordinal)
+    {
+        HarmonyPatchAttribute,
+        HarmonyPrefixAttribute,
+        HarmonyPostfixAttribute,
+        HarmonyTranspilerAttribute,
+        HarmonyFinalizerAttribute,
+        HarmonyILManipulatorAttribute,
+        HarmonyReversePatchAttribute,
+        HarmonyPrepareAttribute,
+        HarmonyCleanupAttribute,
+        HarmonyTargetMethodAttribute,
+        HarmonyTargetMethodsAttribute
+    };
+
     public static string GetFullMetadataName(INamedTypeSymbol type)
     {
         if (type.ContainingType != null)
@@ -155,6 +170,21 @@ internal static class HarmonySymbols
         foreach (var attr in symbol.GetAttributes())
             if (IsUnknownHarmonyAttribute(attr))
                 return true;
+
+        return false;
+    }
+
+    public static bool HasAnyPatchMethodAttribute(IMethodSymbol method)
+    {
+        foreach (var attr in method.GetAttributes())
+        {
+            var attrClass = attr.AttributeClass;
+            if (attrClass == null || attrClass.TypeKind == TypeKind.Error)
+                continue;
+
+            if (PatchMethodTriggerAttributes.Contains(GetFullMetadataName(attrClass)))
+                return true;
+        }
 
         return false;
     }

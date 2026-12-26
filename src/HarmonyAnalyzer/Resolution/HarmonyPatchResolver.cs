@@ -79,8 +79,7 @@ internal static class HarmonyPatchResolver
             var kind = DetectPatchKind(method, hasHarmonyPatchAttr || hasMethodHarmonyPatch,
                 out var hasExplicitKindAttr);
 
-            if (hasMethodHarmonyPatch ||
-                (hasExplicitKindAttr && kind != PatchKind.ReversePatch))
+            if (!hasAnyPatchMemberForHarm008 && HarmonySymbols.HasAnyPatchMethodAttribute(method))
                 hasAnyPatchMemberForHarm008 = true;
 
             if (kind == PatchKind.None)
@@ -526,6 +525,140 @@ internal static class HarmonyPatchResolver
             };
 
         return PatchKind.None;
+    }
+
+    public static ImmutableArray<DuplicatePatchMetadataInfo> FindDuplicateHarmonyPatchMetadata(
+        ISymbol symbol,
+        CancellationToken cancellationToken = default)
+    {
+        var attributes = symbol.GetAttributes();
+        var patchAttrCount = 0;
+        foreach (var attr in attributes)
+            if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyPatchAttribute))
+            {
+                patchAttrCount++;
+                if (patchAttrCount >= 2)
+                    break;
+            }
+
+        if (patchAttrCount < 2)
+            return ImmutableArray<DuplicatePatchMetadataInfo>.Empty;
+
+        var seenDeclaringType = false;
+        var seenMethodName = false;
+        var seenMethodType = false;
+        var seenArgumentTypes = false;
+        ImmutableArray<DuplicatePatchMetadataInfo>.Builder? duplicates = null;
+
+        foreach (var attr in attributes)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyPatchAttribute))
+                continue;
+
+            var hasDeclaringType = false;
+            var hasMethodName = false;
+            var hasMethodType = false;
+            var hasArgumentTypes = false;
+
+            var attrSyntax = attr.ApplicationSyntaxReference?.GetSyntax(cancellationToken) as AttributeSyntax;
+            var argSyntaxes = attrSyntax?.ArgumentList?.Arguments;
+            var ctor = attr.AttributeConstructor;
+            if (ctor != null)
+            {
+                var argCount = attr.ConstructorArguments.Length;
+                for (var i = 0; i < argCount; i++)
+                {
+                    var arg = attr.ConstructorArguments[i];
+                    var param = ctor.Parameters[i];
+                    var argSyntax = FindConstructorArgumentSyntax(argSyntaxes, i, param.Name);
+
+                    if (param.HasExplicitDefaultValue && argSyntaxes != null && argSyntax == null)
+                        continue;
+
+                    if (arg.Kind == TypedConstantKind.Error)
+                        continue;
+
+                    var paramTypeName = param.Type.ToDisplayString();
+
+                    if (string.Equals(paramTypeName, "System.Type", StringComparison.Ordinal))
+                        hasDeclaringType = true;
+                    else if (string.Equals(paramTypeName, "string", StringComparison.Ordinal))
+                    {
+                        if (string.Equals(param.Name, "typeName", StringComparison.Ordinal))
+                            hasDeclaringType = true;
+                        else
+                            hasMethodName = true;
+                    }
+                    else if (string.Equals(paramTypeName, HarmonySymbols.MethodTypeEnum, StringComparison.Ordinal))
+                    {
+                        if (arg.Value != null)
+                            hasMethodType = true;
+                    }
+                    else if (param.Type is IArrayTypeSymbol arrayType &&
+                             string.Equals(arrayType.ElementType.ToDisplayString(), "System.Type",
+                                 StringComparison.Ordinal))
+                    {
+                        var isOmittedParams = param.IsParams &&
+                                              arg.Values.Length == 0 &&
+                                              (argSyntaxes == null || argSyntax == null);
+                        if (!isOmittedParams && !arg.IsNull)
+                            hasArgumentTypes = true;
+                    }
+                }
+            }
+
+            foreach (var named in attr.NamedArguments)
+            {
+                if (named.Value.Kind == TypedConstantKind.Error)
+                    continue;
+
+                switch (named.Key)
+                {
+                    case "declaringType":
+                        hasDeclaringType = true;
+                        break;
+
+                    case "methodName":
+                        hasMethodName = true;
+                        break;
+
+                    case "methodType":
+                        if (named.Value.Value != null)
+                            hasMethodType = true;
+                        break;
+
+                    case "argumentTypes":
+                        if (!named.Value.IsNull)
+                            hasArgumentTypes = true;
+                        break;
+                }
+            }
+
+            if (hasDeclaringType && seenDeclaringType)
+                (duplicates ??= ImmutableArray.CreateBuilder<DuplicatePatchMetadataInfo>())
+                    .Add(new DuplicatePatchMetadataInfo("declaring type", attrSyntax));
+
+            if (hasMethodName && seenMethodName)
+                (duplicates ??= ImmutableArray.CreateBuilder<DuplicatePatchMetadataInfo>())
+                    .Add(new DuplicatePatchMetadataInfo("method name", attrSyntax));
+
+            if (hasMethodType && seenMethodType)
+                (duplicates ??= ImmutableArray.CreateBuilder<DuplicatePatchMetadataInfo>())
+                    .Add(new DuplicatePatchMetadataInfo("method type", attrSyntax));
+
+            if (hasArgumentTypes && seenArgumentTypes)
+                (duplicates ??= ImmutableArray.CreateBuilder<DuplicatePatchMetadataInfo>())
+                    .Add(new DuplicatePatchMetadataInfo("argument types", attrSyntax));
+
+            seenDeclaringType |= hasDeclaringType;
+            seenMethodName |= hasMethodName;
+            seenMethodType |= hasMethodType;
+            seenArgumentTypes |= hasArgumentTypes;
+        }
+
+        return duplicates?.ToImmutable() ?? ImmutableArray<DuplicatePatchMetadataInfo>.Empty;
     }
 
     private static void ApplyHarmonyPatchAttributes(

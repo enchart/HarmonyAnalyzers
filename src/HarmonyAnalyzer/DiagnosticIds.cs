@@ -12,6 +12,7 @@ internal static class DiagnosticIds
     public const string MissingHarmonyPatchAttribute = "HARM008";
     public const string UseNameofInsteadOfString = "HARM009";
     public const string MethodTypeMismatch = "HARM010";
+    public const string DuplicateHarmonyPatchMetadata = "HARM011";
 }
 
 internal static class DiagnosticPropertyKeys

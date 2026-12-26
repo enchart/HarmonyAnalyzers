@@ -726,4 +726,219 @@ public class AnalyzerValidationTests
         var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
         Assert.DoesNotContain(diags, d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
     }
+
+    [Fact]
+    public async Task HARM008_ReportsOnceForPatchAndHookAttributes_IncludingNestedClass()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class Outer
+                              {
+                                  public class NestedUnmarked
+                                  {
+                                      [HarmonyPostfix]
+                                      static void OnPostfix() { }
+
+                                      [HarmonyPrepare]
+                                      static bool Prep() => true;
+                                  }
+                              }
+
+                              public static class ReversePatchUnmarked
+                              {
+                                  [HarmonyReversePatch]
+                                  static void Stub() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        var harm008 = diags.Where(d => d.Id == "HARM008").ToArray();
+        Assert.Equal(2, harm008.Length);
+        Assert.All(harm008, d => Assert.Equal(DiagnosticSeverity.Warning, d.Severity));
+        Assert.Contains(harm008, d => d.GetMessage().Contains("NestedUnmarked"));
+        Assert.Contains(harm008, d => d.GetMessage().Contains("ReversePatchUnmarked"));
+    }
+
+    [Fact]
+    public async Task HARM008_SkippedForPatchCategory_PatchAll_AbstractClass_AndConventionalNames()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class Target
+                              {
+                                  public void Run() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target), nameof(Target.Run))]
+                              public static class WithPatchAttr
+                              {
+                                  [HarmonyPostfix]
+                                  static void MyPostfix() { }
+                              }
+
+                              [HarmonyPatchCategory("cat")]
+                              public static class WithCategoryAttr
+                              {
+                                  [HarmonyPostfix]
+                                  static void MyPostfix() { }
+                              }
+
+                              [HarmonyPatchAll]
+                              public static class WithPatchAllAttr
+                              {
+                                  [HarmonyPostfix]
+                                  static void MyPostfix() { }
+                              }
+
+                              public abstract class AbstractBasePatch
+                              {
+                                  [HarmonyPrefix]
+                                  static void MyPrefix() { }
+                              }
+
+                              public class PlainHelper
+                              {
+                                  static void Postfix() { }
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, includePatchCategory: true);
+        Assert.DoesNotContain(diags, d => d.Id == "HARM008");
+    }
+
+    [Fact]
+    public async Task HARM011_DuplicateMethodNameOnSameMethod_ReportsWarningOnSecondAttribute()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class Target
+                              {
+                                  public void Foo() { }
+                                  public void Bar() { }
+                              }
+
+                              [HarmonyPatch(typeof(Target))]
+                              public static class DupMethodNamePatch
+                              {
+                                  [HarmonyPatch("Foo")]
+                                  [HarmonyPatch("Bar")]
+                                  [HarmonyPrefix]
+                                  static void MyPrefix() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        var harm011 = Assert.Single(diags.Where(d => d.Id == "HARM011"));
+        Assert.Equal(DiagnosticSeverity.Warning, harm011.Severity);
+        Assert.Contains("method name", harm011.GetMessage());
+        Assert.Contains("MyPrefix", harm011.GetMessage());
+
+        var lineSpan = harm011.Location.GetLineSpan();
+        var lineText = source.Split('\n')[lineSpan.StartLinePosition.Line];
+        Assert.Contains("HarmonyPatch(\"Bar\")", lineText);
+    }
+
+    [Fact]
+    public async Task HARM011_DuplicateDeclaringType_MethodType_AndArgumentTypes_ReportsWarnings()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class TargetA
+                              {
+                                  public void Run(int x) { }
+                                  public int Value { get; set; }
+                              }
+
+                              public class TargetB
+                              {
+                                  public void Run(int x) { }
+                              }
+
+                              [HarmonyPatch(typeof(TargetA))]
+                              [HarmonyPatch(typeof(TargetB))]
+                              public static class DupDeclaringTypePatch
+                              {
+                                  [HarmonyPatch("Run")]
+                                  [HarmonyPrefix]
+                                  static void Prefix(int x) { }
+                              }
+
+                              [HarmonyPatch(typeof(TargetA), "Value")]
+                              [HarmonyPatch(MethodType.Getter)]
+                              [HarmonyPatch(MethodType.Setter)]
+                              public static class DupMethodTypePatch
+                              {
+                                  [HarmonyPrefix]
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(TargetA), "Run")]
+                              [HarmonyPatch(new[] { typeof(int) })]
+                              [HarmonyPatch(new[] { typeof(string) })]
+                              public static class DupArgTypesPatch
+                              {
+                                  [HarmonyPrefix]
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        var harm011 = diags.Where(d => d.Id == "HARM011").ToArray();
+        Assert.Equal(3, harm011.Length);
+        Assert.All(harm011, d => Assert.Equal(DiagnosticSeverity.Warning, d.Severity));
+        Assert.Contains(harm011,
+            d => d.GetMessage().Contains("declaring type") && d.GetMessage().Contains("DupDeclaringTypePatch"));
+        Assert.Contains(harm011,
+            d => d.GetMessage().Contains("method type") && d.GetMessage().Contains("DupMethodTypePatch"));
+        Assert.Contains(harm011,
+            d => d.GetMessage().Contains("argument types") && d.GetMessage().Contains("DupArgTypesPatch"));
+    }
+
+    [Fact]
+    public async Task HARM011_SplitNonOverlappingAttributes_AndMethodOverrideOfClass_NoDiagnostic()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class TargetA
+                              {
+                                  public void Foo(int x) { }
+                                  public void Bar() { }
+                                  public int Prop { get; }
+                              }
+
+                              [HarmonyPatch(typeof(TargetA))]
+                              [HarmonyPatch("Foo")]
+                              [HarmonyPatch(new[] { typeof(int) })]
+                              public static class SplitValidPatch
+                              {
+                                  [HarmonyPrefix]
+                                  static void Prefix(int x) { }
+                              }
+
+                              [HarmonyPatch(typeof(TargetA), "Foo")]
+                              public static class MethodOverridePatch
+                              {
+                                  [HarmonyPatch("Bar")]
+                                  [HarmonyPrefix]
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch("TargetA", "Prop")]
+                              [HarmonyPatch(MethodType.Getter)]
+                              public static class TypeNameWithDefaultedMethodTypePatch
+                              {
+                                  [HarmonyPostfix]
+                                  static void Postfix(int __result) { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        Assert.DoesNotContain(diags, d => d.Id == "HARM011");
+    }
 }

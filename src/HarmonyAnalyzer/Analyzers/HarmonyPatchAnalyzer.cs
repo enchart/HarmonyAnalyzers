@@ -22,7 +22,8 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         DiagnosticDescriptors.InvalidInjectedParameter,
         DiagnosticDescriptors.MissingHarmonyPatchAttribute,
         DiagnosticDescriptors.UseNameofInsteadOfString,
-        DiagnosticDescriptors.MethodTypeMismatch);
+        DiagnosticDescriptors.MethodTypeMismatch,
+        DiagnosticDescriptors.DuplicateHarmonyPatchMetadata);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -123,10 +124,21 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             return;
 
         var compilation = context.Compilation;
+        ReportDuplicateHarmonyPatchMetadata(context, namedType);
+        foreach (var member in namedType.GetMembers())
+            if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary } method)
+                ReportDuplicateHarmonyPatchMetadata(context, method);
+
         var classInfo = HarmonyPatchResolver.AnalyzePatchClass(namedType, compilation, context.CancellationToken);
 
-        if (classInfo is
-            { HasHarmonyPatchAttribute: false, ShouldSkipAllValidation: false, HasAnyPatchMemberForHarm008: true })
+        if (namedType.TypeKind == TypeKind.Class &&
+            !namedType.IsAbstract &&
+            classInfo is
+            {
+                HasHarmonyPatchAttribute: false, ShouldSkipAllValidation: false, HasAnyPatchMemberForHarm008: true
+            } &&
+            !HarmonySymbols.HasAttribute(namedType, HarmonySymbols.HarmonyPatchCategoryAttribute) &&
+            !HarmonySymbols.HasAttribute(namedType, HarmonySymbols.HarmonyPatchAllAttribute))
         {
             var classLocation = GetClassIdentifierLocation(namedType, classInfo, context);
             if (classLocation != null)
@@ -695,6 +707,23 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                     method.Name));
                 break;
             }
+        }
+    }
+
+    private static void ReportDuplicateHarmonyPatchMetadata(SymbolAnalysisContext context, ISymbol symbol)
+    {
+        var duplicates = HarmonyPatchResolver.FindDuplicateHarmonyPatchMetadata(symbol, context.CancellationToken);
+        if (duplicates.IsEmpty)
+            return;
+
+        foreach (var duplicate in duplicates)
+        {
+            var location = duplicate.AttributeSyntax?.GetLocation() ?? GetFirstLocation(symbol);
+            context.ReportDiagnostic(Diagnostic.Create(
+                DiagnosticDescriptors.DuplicateHarmonyPatchMetadata,
+                location,
+                duplicate.MetadataKind,
+                symbol.Name));
         }
     }
 

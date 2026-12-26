@@ -292,3 +292,11 @@ internal sealed class TargetMemberCandidate(
     public bool HasGetter { get; } = hasGetter;
     public bool HasSetter { get; } = hasSetter;
 }
+
+internal readonly struct DuplicatePatchMetadataInfo(
+    string metadataKind,
+    AttributeSyntax? attributeSyntax)
+{
+    public string MetadataKind { get; } = metadataKind;
+    public AttributeSyntax? AttributeSyntax { get; } = attributeSyntax;
+}
