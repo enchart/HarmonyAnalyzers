@@ -187,7 +187,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             }
 
             var isIndexer = target.MethodType is HarmonyMethodType.Getter or HarmonyMethodType.Setter &&
-                            target.Property is { IsIndexer: true };
+                            (target.Property is { IsIndexer: true } || target.Method.IsPropertyIndexer);
 
             var includeTargetParamTypes = target.MethodType switch
             {
@@ -228,10 +228,10 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             {
                 HarmonyMethodType.Getter => isIndexer
                     ? target.Method.Name
-                    : target.Property?.Name ?? target.MemberDisplayName,
+                    : target.Property?.Name ?? target.Method.PropertyName ?? target.MemberDisplayName,
                 HarmonyMethodType.Setter => isIndexer
                     ? target.Method.Name
-                    : target.Property?.Name ?? target.MemberDisplayName,
+                    : target.Property?.Name ?? target.Method.PropertyName ?? target.MemberDisplayName,
                 HarmonyMethodType.Constructor => ".ctor",
                 HarmonyMethodType.StaticConstructor => ".cctor",
                 _ => target.Method.Name
@@ -250,9 +250,10 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
                 }
                 case HarmonyMethodType.Normal:
                 {
-                    if (target.Method.MethodKind == MethodKind.Ordinary &&
-                        target.Method.CanBeReferencedByName &&
-                        compilation.IsSymbolAccessibleWithin(target.Method, compilation.Assembly))
+                    if (target.Method.CanBeReferencedByName &&
+                        target.Method.IsAccessible &&
+                        target.Method.Symbol is { MethodKind: MethodKind.Ordinary } methodSymbol &&
+                        compilation.IsSymbolAccessibleWithin(methodSymbol, compilation.Assembly))
                         useNameofForMember = true;
 
                     break;
@@ -310,10 +311,33 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         Compilation compilation,
         out ReflectionTypeRef? typeRef)
     {
-        var isByRef = parameter.RefKind is RefKind.Ref or RefKind.Out or RefKind.In or RefKind.RefReadOnlyParameter;
+        return TryCreateReflectionTypeRef(parameter.Type, parameter.RefKind, compilation, out typeRef);
+    }
+
+    private static bool TryCreateReflectionTypeRef(
+        ResolvedTargetParameter parameter,
+        Compilation compilation,
+        out ReflectionTypeRef? typeRef)
+    {
+        return TryCreateReflectionTypeRef(parameter.Type, parameter.RefKind, compilation, out typeRef);
+    }
+
+    private static bool TryCreateReflectionTypeRef(
+        ITypeSymbol? type,
+        RefKind refKind,
+        Compilation compilation,
+        out ReflectionTypeRef? typeRef)
+    {
+        if (type == null)
+        {
+            typeRef = null;
+            return false;
+        }
+
+        var isByRef = refKind is RefKind.Ref or RefKind.Out or RefKind.In or RefKind.RefReadOnlyParameter;
 
         var isPointer = false;
-        var baseType = parameter.Type;
+        var baseType = type;
         if (baseType is IPointerTypeSymbol pointerType)
         {
             isPointer = true;

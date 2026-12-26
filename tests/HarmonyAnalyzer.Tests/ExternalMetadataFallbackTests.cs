@@ -1,0 +1,425 @@
+using System.Threading.Tasks;
+using HarmonyAnalyzer.CodeFixes;
+using HarmonyAnalyzer.Tests.Helpers;
+using Microsoft.CodeAnalysis;
+using Xunit;
+
+namespace HarmonyAnalyzer.Tests;
+
+public class ExternalMetadataFallbackTests
+{
+    private const string CoreExternalLibSource = """
+                                                 using System;
+
+                                                 namespace ExternalGame
+                                                 {
+                                                     public class TextWidget
+                                                     {
+                                                         private int _pivotVersion;
+                                                         private static int _globalCount;
+
+                                                         private TextWidget(int seed)
+                                                         {
+                                                             _pivotVersion = seed;
+                                                         }
+
+                                                         private int SecretProp
+                                                         {
+                                                             get => _pivotVersion;
+                                                             set => _pivotVersion = value;
+                                                         }
+
+                                                         private void UpdateSubObjectPivot()
+                                                         {
+                                                             _pivotVersion++;
+                                                         }
+
+                                                         private static void StaticReset()
+                                                         {
+                                                             _globalCount = 0;
+                                                         }
+
+                                                         private int ComputeScore(int bonus, ref string tag, out bool flag)
+                                                         {
+                                                             tag = tag + "_ok";
+                                                             flag = bonus > 0;
+                                                             return _pivotVersion + bonus;
+                                                         }
+
+                                                         private void OverloadedSecret(int amount) { }
+                                                         private void OverloadedSecret(ref int amount) { }
+                                                         private void OverloadedSecret(out string label) { label = ""; }
+                                                         private void OverloadedSecret(string label, int count) { }
+
+                                                         internal void InternalHelper(int delta)
+                                                         {
+                                                             _pivotVersion += delta;
+                                                         }
+                                                     }
+                                                 }
+                                                 """;
+
+    [Fact]
+    public async Task ExternalPrivateMethodPropertyAndCtor_ResolveWithoutHarm001OrHarm009()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalGame;
+
+                              [HarmonyPatch(typeof(TextWidget), "UpdateSubObjectPivot")]
+                              public static class PivotPatch
+                              {
+                                  static void Prefix(TextWidget __instance) { }
+                              }
+
+                              [HarmonyPatch(typeof(TextWidget), "InternalHelper")]
+                              public static class InternalPatch
+                              {
+                                  static void Prefix(TextWidget __instance, int delta) { }
+                              }
+
+                              [HarmonyPatch(typeof(TextWidget), "SecretProp", MethodType.Getter)]
+                              public static class GetterPatch
+                              {
+                                  static void Postfix(TextWidget __instance, ref int __result) { }
+                              }
+
+                              [HarmonyPatch(typeof(TextWidget), "SecretProp", MethodType.Setter)]
+                              public static class SetterPatch
+                              {
+                                  static void Prefix(TextWidget __instance, int value) { }
+                              }
+
+                              [HarmonyPatch(typeof(TextWidget), MethodType.Constructor, new[] { typeof(int) })]
+                              public static class CtorPatch
+                              {
+                                  static void Postfix(TextWidget __instance, int seed) { }
+                              }
+                              """;
+
+        // Confirm MetadataImportOptions.Public genuinely hides private members from Roslyn symbols.
+        var comp = AnalyzerTestHelper.CreateCompilation(source, additionalReferences: [extRef]);
+        Assert.Equal(MetadataImportOptions.Public, comp.Options.MetadataImportOptions);
+        var widgetType = comp.GetTypeByMetadataName("ExternalGame.TextWidget");
+        Assert.NotNull(widgetType);
+        Assert.Empty(widgetType!.GetMembers("UpdateSubObjectPivot"));
+        Assert.Empty(widgetType.GetMembers("InternalHelper"));
+        Assert.Empty(widgetType.GetMembers("SecretProp"));
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, additionalReferences: [extRef]);
+        Assert.DoesNotContain(diags, d => d.Id is "HARM001" or "HARM009");
+        Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public async Task ExternalMisspelledMethodName_FiresHarm001Error()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalGame;
+
+                              [HarmonyPatch(typeof(TextWidget), "UpdateSubObjectPivo")]
+                              public static class TypoPatch
+                              {
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, additionalReferences: [extRef]);
+        Assert.Contains(diags, d => d is { Id: "HARM001", Severity: DiagnosticSeverity.Error });
+    }
+
+    [Fact]
+    public async Task ExternalOverloadedPrivateMethod_ReportsHarm002AndResolvesWithTypeArrayAndArgumentType()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");
+
+        const string ambiguous = """
+                                 using HarmonyLib;
+                                 using ExternalGame;
+
+                                 [HarmonyPatch(typeof(TextWidget), "OverloadedSecret")]
+                                 public static class AmbiguousPatch
+                                 {
+                                     static void Prefix() { }
+                                 }
+                                 """;
+
+        var ambDiags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(ambiguous, additionalReferences: [extRef]);
+        Assert.Contains(ambDiags, d => d is { Id: "HARM002", Severity: DiagnosticSeverity.Error });
+
+        const string disambiguated = """
+                                     using HarmonyLib;
+                                     using ExternalGame;
+
+                                     [HarmonyPatch(typeof(TextWidget), "OverloadedSecret", new[] { typeof(int) }, new[] { ArgumentType.Ref })]
+                                     public static class RefPatch
+                                     {
+                                         static void Prefix(TextWidget __instance, ref int amount) { }
+                                     }
+
+                                     [HarmonyPatch(typeof(TextWidget), "OverloadedSecret", new[] { typeof(string) }, new[] { ArgumentType.Out })]
+                                     public static class OutPatch
+                                     {
+                                         static void Postfix(TextWidget __instance, out string label)
+                                         {
+                                             label = "ok";
+                                         }
+                                     }
+
+                                     [HarmonyPatch(typeof(TextWidget), "OverloadedSecret", new[] { typeof(int) }, new[] { ArgumentType.Normal })]
+                                     public static class NormalPatch
+                                     {
+                                         static void Prefix(TextWidget __instance, int amount) { }
+                                     }
+                                     """;
+
+        var okDiags =
+            await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(disambiguated, additionalReferences: [extRef]);
+        Assert.DoesNotContain(okDiags, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public async Task InheritedPrivateMethodAcrossTwoExternalAssemblies_ResolvesCleanly()
+    {
+        const string baseLibSource = """
+                                     namespace BaseLib
+                                     {
+                                         public class GenericBase<T>
+                                         {
+                                             private T _lastValue = default!;
+                                             private T ProcessItem(T input)
+                                             {
+                                                 _lastValue = input;
+                                                 return input;
+                                             }
+                                         }
+                                     }
+                                     """;
+
+        const string derivedLibSource = """
+                                        using BaseLib;
+
+                                        namespace DerivedLib
+                                        {
+                                            public class StringDerived : GenericBase<string>
+                                            {
+                                            }
+                                        }
+                                        """;
+
+        var baseRef = AnalyzerTestHelper.CompileExternalAssembly(baseLibSource, "BaseLib");
+        var derivedRef = AnalyzerTestHelper.CompileExternalAssembly(derivedLibSource, "DerivedLib", [baseRef]);
+
+        const string source = """
+                              using HarmonyLib;
+                              using DerivedLib;
+
+                              [HarmonyPatch(typeof(StringDerived), "ProcessItem")]
+                              public static class InheritedPrivatePatch
+                              {
+                                  static void Postfix(StringDerived __instance, string input, ref string __result, string ____lastValue) { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source,
+            additionalReferences: [baseRef, derivedRef]);
+        Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.DoesNotContain(diags, d => d.Id == "HARM009");
+    }
+
+    [Fact]
+    public async Task Harm004_Harm005_Harm007_ValidateAgainstExternalPrivateMembers()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalGame;
+
+                              // HARM004: __instance on static private
+                              [HarmonyPatch(typeof(TextWidget), "StaticReset")]
+                              public static class StaticInstanceBadPatch
+                              {
+                                  static void Prefix(TextWidget __instance) { }
+                              }
+
+                              // HARM005: __result on void private
+                              [HarmonyPatch(typeof(TextWidget), "UpdateSubObjectPivot")]
+                              public static class VoidResultBadPatch
+                              {
+                                  static void Postfix(int __result) { }
+                              }
+
+                              // HARM005: __result type mismatch on private returning int
+                              [HarmonyPatch(typeof(TextWidget), "ComputeScore")]
+                              public static class ResultTypeMismatchBadPatch
+                              {
+                                  static void Postfix(string __result) { }
+                              }
+
+                              // HARM007: wrong param name, wrong param type, valid/invalid ___privateField
+                              [HarmonyPatch(typeof(TextWidget), "ComputeScore")]
+                              public static class InjectedParamsMixedPatch
+                              {
+                                  static void Postfix(
+                                      TextWidget __instance,
+                                      ref int __result,
+                                      int bonus,
+                                      string wrongName,
+                                      ref int tag,
+                                      int ____pivotVersion,
+                                      string ____pivotVersion_bad,
+                                      int ____doesNotExist)
+                                  {
+                                  }
+                              }
+
+                              // Valid private field injection (static field on static method)
+                              [HarmonyPatch(typeof(TextWidget), "StaticReset")]
+                              public static class ValidStaticFieldPatch
+                              {
+                                  static void Prefix(int ____globalCount) { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, additionalReferences: [extRef]);
+
+        Assert.Contains(diags, d => d.Id == "HARM004" && d.GetMessage().Contains("StaticReset"));
+        Assert.Contains(diags, d => d.Id == "HARM005" && d.GetMessage().Contains("UpdateSubObjectPivot"));
+        Assert.Contains(diags, d => d.Id == "HARM005" && d.GetMessage().Contains("string"));
+        Assert.Contains(diags, d => d.Id == "HARM007" && d.GetMessage().Contains("wrongName"));
+        Assert.Contains(diags, d => d.Id == "HARM007" && d.GetMessage().Contains("tag"));
+        Assert.Contains(diags, d => d.Id == "HARM007" && d.GetMessage().Contains("doesNotExist"));
+
+        // Valid ___pivotVersion and ____globalCount must NOT trigger errors.
+        Assert.DoesNotContain(diags, d => d.Id == "HARM007" && d.GetMessage().Contains("____pivotVersion'"));
+        Assert.DoesNotContain(diags, d => d.Id == "HARM007" && d.GetMessage().Contains("_globalCount"));
+    }
+
+    [Fact]
+    public async Task CodeRefactoring_InjectsInstanceResultAndRealNamedParamsFromExternalPrivateMethod()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalGame;
+
+                              [HarmonyPatch(typeof(TextWidget), "ComputeScore")]
+                              public static class ScorePatch
+                              {
+                                  static void Postfix($$) { }
+                              }
+                              """;
+
+        var provider = new AddHarmonyParameterCodeRefactoringProvider();
+        var actions =
+            await AnalyzerTestHelper.GetCodeRefactoringsAsync(source, provider, additionalReferences: [extRef]);
+
+        Assert.Contains(actions, a => a.Title == "Add all missing target parameters");
+        Assert.Contains(actions, a => a.Title == "Add 'TextWidget __instance'");
+        Assert.Contains(actions, a => a.Title == "Add 'ref int __result'");
+
+        var updated = await AnalyzerTestHelper.ApplyCodeRefactoringAsync(
+            source,
+            provider,
+            actionTitle: "Add all missing target parameters",
+            additionalReferences: [extRef]);
+
+        Assert.Contains(
+            "static void Postfix(TextWidget __instance, ref int __result, int bonus, ref string tag, out bool flag)",
+            updated);
+    }
+
+    [Fact]
+    public async Task StrippedReferenceAssembly_DoesNotFalsePositiveHarm001OrHarm007()
+    {
+        const string refAsmSource = """
+                                    using System.Runtime.CompilerServices;
+
+                                    [assembly: ReferenceAssembly]
+
+                                    namespace StrippedLib
+                                    {
+                                        public class StrippedWidget
+                                        {
+                                            public void PublicStub() { }
+                                        }
+                                    }
+                                    """;
+
+        var strippedRef = AnalyzerTestHelper.CompileExternalAssembly(refAsmSource, "StrippedLib");
+
+        const string source = """
+                              using HarmonyLib;
+                              using StrippedLib;
+
+                              [HarmonyPatch(typeof(StrippedWidget), "PrivateMethodStrippedFromRef")]
+                              public static class StrippedTargetPatch
+                              {
+                                  static void Prefix(StrippedWidget __instance) { }
+                              }
+
+                              [HarmonyPatch(typeof(StrippedWidget), nameof(StrippedWidget.PublicStub))]
+                              public static class StrippedFieldPatch
+                              {
+                                  static void Prefix(StrippedWidget __instance, int ____strippedPrivateField) { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, additionalReferences: [strippedRef]);
+        Assert.DoesNotContain(diags, d => d.Id == "HARM001");
+        Assert.DoesNotContain(diags, d => d.Id == "HARM007");
+    }
+
+    [Fact]
+    public void SourceGenerator_EmitsStringLiteralAccessToolsCalls_ForExternalPrivateTargets()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalGame;
+
+                              [HarmonyPatch(typeof(TextWidget), "UpdateSubObjectPivot")]
+                              public static class PivotPatch
+                              {
+                                  static void Prefix(TextWidget __instance) { }
+                              }
+
+                              [HarmonyPatch(typeof(TextWidget), "OverloadedSecret", new[] { typeof(int) }, new[] { ArgumentType.Ref })]
+                              public static class OverloadedRefPatch
+                              {
+                                  static void Prefix(TextWidget __instance, ref int amount) { }
+                              }
+
+                              public static class Entry
+                              {
+                                  public static void Init()
+                                  {
+                                      new Harmony("test.id").PatchAllGenerated();
+                                  }
+                              }
+                              """;
+
+        var (generated, genDiags, outDiags) =
+            AnalyzerTestHelper.RunSourceGenerator(source, additionalReferences: [extRef]);
+
+        Assert.NotNull(generated);
+        Assert.Empty(genDiags);
+        Assert.Empty(outDiags);
+
+        Assert.Contains("AccessTools.Method(typeof(global::ExternalGame.TextWidget), \"UpdateSubObjectPivot\")",
+            generated);
+        Assert.Contains(
+            "AccessTools.Method(typeof(global::ExternalGame.TextWidget), \"OverloadedSecret\", new global::System.Type[] { typeof(int).MakeByRefType() })",
+            generated);
+        Assert.DoesNotContain("nameof(global::ExternalGame.TextWidget.UpdateSubObjectPivot)", generated);
+        Assert.DoesNotContain("nameof(global::ExternalGame.TextWidget.OverloadedSecret)", generated);
+    }
+}

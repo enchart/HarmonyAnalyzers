@@ -199,6 +199,8 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
 
             switch (target.Status)
             {
+                case TargetResolutionStatus.NotFoundInReferenceAssembly:
+                    continue;
                 case TargetResolutionStatus.NotFound:
                 {
                     var loc = GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
@@ -240,20 +242,24 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                 !patchMethod.ReturnsVoid &&
                 patchMethod.ReturnType.TypeKind != TypeKind.Error)
             {
-                var validPostfixReturn = !targetMethod.ReturnsVoid &&
-                                         targetMethod.ReturnType.TypeKind != TypeKind.Error &&
-                                         HarmonyPatchResolver.IsAssignableFrom(compilation, targetMethod.ReturnType,
-                                             patchMethod.ReturnType);
-                if (!validPostfixReturn)
+                if (targetMethod.ReturnsVoid)
                 {
                     var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
-                    var message = targetMethod.ReturnsVoid
-                        ? $"Postfix method '{patchMethod.Name}' must return 'void' because target method '{targetMethod.Name}' returns 'void'"
-                        : $"Postfix method '{patchMethod.Name}' must return 'void' or a type assignable to '{targetMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', not '{patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'";
                     context.ReportDiagnostic(Diagnostic.Create(
                         DiagnosticDescriptors.InvalidReturnType,
                         returnLoc,
-                        message));
+                        $"Postfix method '{patchMethod.Name}' must return 'void' because target method '{targetMethod.Name}' returns 'void'"));
+                }
+                else if (targetMethod.ReturnType != null &&
+                         targetMethod.ReturnType.TypeKind != TypeKind.Error &&
+                         !HarmonyPatchResolver.IsAssignableFrom(compilation, targetMethod.ReturnType,
+                             patchMethod.ReturnType))
+                {
+                    var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        DiagnosticDescriptors.InvalidReturnType,
+                        returnLoc,
+                        $"Postfix method '{patchMethod.Name}' must return 'void' or a type assignable to '{targetMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', not '{patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
                 }
             }
 
@@ -266,7 +272,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         SymbolAnalysisContext context,
         Compilation compilation,
         IMethodSymbol patchMethod,
-        IMethodSymbol targetMethod,
+        ResolvedTargetMethod targetMethod,
         ITypeSymbol targetType,
         MethodDeclarationSyntax? methodDecl)
     {
@@ -289,7 +295,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                 else
                 {
                     var expectedInstanceType = HarmonyPatchResolver.IsUnboundGeneric(targetType)
-                        ? targetMethod.ContainingType
+                        ? targetMethod.DeclaringType
                         : targetType;
 
                     if (!HarmonyPatchResolver.IsAssignableFrom(compilation, param.Type, expectedInstanceType))
@@ -309,7 +315,8 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                         DiagnosticDescriptors.InvalidResultParameter,
                         paramLoc,
                         $"Parameter '__result' cannot be used when patching void member '{targetMethod.Name}'"));
-                else if (!HarmonyPatchResolver.IsAssignableFrom(compilation, param.Type, targetMethod.ReturnType))
+                else if (targetMethod.ReturnType != null &&
+                         !HarmonyPatchResolver.IsAssignableFrom(compilation, param.Type, targetMethod.ReturnType))
                     context.ReportDiagnostic(Diagnostic.Create(
                         DiagnosticDescriptors.InvalidResultParameter,
                         paramLoc,
@@ -325,22 +332,27 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             if (name.StartsWith("___", StringComparison.Ordinal) && name.Length > 3)
             {
                 var fieldName = name.Substring(3);
-                var field = HarmonyPatchResolver.FindField(targetMethod.ContainingType, fieldName);
+                var field = HarmonyPatchResolver.FindField(targetMethod.DeclaringType, fieldName, compilation);
                 if (field == null)
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        DiagnosticDescriptors.InvalidInjectedParameter,
-                        paramLoc,
-                        $"Injected field '{fieldName}' could not be found on type '{targetMethod.ContainingType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}' or its base types"));
+                {
+                    if (!RawMetadataMemberResolver.IsInStrippedReferenceAssembly(targetMethod.DeclaringType,
+                            compilation, true))
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DiagnosticDescriptors.InvalidInjectedParameter,
+                            paramLoc,
+                            $"Injected field '{fieldName}' could not be found on type '{targetMethod.DeclaringType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}' or its base types"));
+                }
                 else if (targetMethod.IsStatic && !field.IsStatic)
                     context.ReportDiagnostic(Diagnostic.Create(
                         DiagnosticDescriptors.InvalidInjectedParameter,
                         paramLoc,
                         $"Instance field '{fieldName}' cannot be injected when patching static member '{targetMethod.Name}'"));
-                else if (!IsFieldTypeCompatible(compilation, param, field.Type))
+                else if (field.FieldType != null && !IsFieldTypeCompatible(compilation, param, field.FieldType))
                     context.ReportDiagnostic(Diagnostic.Create(
                         DiagnosticDescriptors.InvalidInjectedParameter,
                         paramLoc,
-                        $"Injected field parameter '{name}' of type '{param.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}' does not match field type '{field.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+                        $"Injected field parameter '{name}' of type '{param.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}' does not match field type '{field.FieldType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+
                 continue;
             }
 
@@ -359,7 +371,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                 context.ReportDiagnostic(Diagnostic.Create(
                     DiagnosticDescriptors.InvalidInjectedParameter,
                     paramLoc,
-                    $"Parameter '{name}' of type '{param.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}' is not compatible with target parameter '{origParam.Name}' of type '{origParam.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'"));
+                    $"Parameter '{name}' of type '{param.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}' is not compatible with target parameter '{origParam.Name}' of type '{origParam.Type?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) ?? "?"}'"));
         }
     }
 
@@ -378,9 +390,10 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
     }
 
     private static bool IsOriginalParameterTypeCompatible(Compilation compilation, IParameterSymbol patchParam,
-        IParameterSymbol origParam)
+        ResolvedTargetParameter origParam)
     {
-        if (patchParam.Type.TypeKind == TypeKind.Error || origParam.Type.TypeKind == TypeKind.Error)
+        if (origParam.Type == null || patchParam.Type.TypeKind == TypeKind.Error ||
+            origParam.Type.TypeKind == TypeKind.Error)
             return true;
 
         if (patchParam.Type.TypeKind == TypeKind.Dynamic)
@@ -431,10 +444,12 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             case HarmonyMethodType.Normal:
             {
                 var method = target.Method;
-                if (method is not { MethodKind: MethodKind.Ordinary } || !method.CanBeReferencedByName)
+                if (method == null ||
+                    !method.CanBeReferencedByName ||
+                    method.Symbol is not { MethodKind: MethodKind.Ordinary } methodSymbol)
                     return;
 
-                if (!semanticModel.IsAccessible(literal.SpanStart, method))
+                if (!semanticModel.IsAccessible(literal.SpanStart, methodSymbol))
                     return;
 
                 var typeDisplay = target.TargetType.ToMinimalDisplayString(semanticModel, literal.SpanStart);

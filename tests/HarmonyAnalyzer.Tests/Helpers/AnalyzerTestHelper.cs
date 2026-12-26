@@ -33,11 +33,47 @@ public static class AnalyzerTestHelper
         return [.. refs];
     }
 
+    public static MetadataReference CompileExternalAssembly(
+        string source,
+        string assemblyName,
+        IEnumerable<MetadataReference>? additionalReferences = null)
+    {
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
+        var tree = CSharpSyntaxTree.ParseText(source, parseOptions, $"{assemblyName}.cs");
+
+        var refs = additionalReferences == null
+            ? DefaultReferences.Value
+            : DefaultReferences.Value.AddRange(additionalReferences);
+
+        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+            .WithNullableContextOptions(NullableContextOptions.Enable)
+            .WithAllowUnsafe(true);
+
+        var compilation = CSharpCompilation.Create(
+            assemblyName,
+            [tree],
+            refs,
+            options);
+
+        using var ms = new MemoryStream();
+        var emitResult = compilation.Emit(ms);
+        if (!emitResult.Success)
+        {
+            var errors = string.Join(Environment.NewLine,
+                emitResult.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
+            throw new InvalidOperationException(
+                $"Failed to compile external assembly '{assemblyName}':{Environment.NewLine}{errors}");
+        }
+
+        return MetadataReference.CreateFromImage(ms.ToArray());
+    }
+
     public static CSharpCompilation CreateCompilation(
         string source,
         bool includeHarmonyStubs = true,
         bool includePatchCategory = false,
-        NullableContextOptions nullable = NullableContextOptions.Enable)
+        NullableContextOptions nullable = NullableContextOptions.Enable,
+        IEnumerable<MetadataReference>? additionalReferences = null)
     {
         List<SyntaxTree> trees = [];
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
@@ -51,23 +87,30 @@ public static class AnalyzerTestHelper
 
         trees.Add(CSharpSyntaxTree.ParseText(source, parseOptions, "Test.cs"));
 
+        var refs = additionalReferences == null
+            ? DefaultReferences.Value
+            : DefaultReferences.Value.AddRange(additionalReferences);
+
         var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
             .WithNullableContextOptions(nullable)
-            .WithAllowUnsafe(true);
+            .WithAllowUnsafe(true)
+            .WithMetadataImportOptions(MetadataImportOptions.Public);
 
         return CSharpCompilation.Create(
             "TestAssembly",
             trees,
-            DefaultReferences.Value,
+            refs,
             options);
     }
 
     public static async Task<ImmutableArray<Diagnostic>> GetAnalyzerDiagnosticsAsync(
         string source,
         bool includeHarmonyStubs = true,
-        bool includePatchCategory = false)
+        bool includePatchCategory = false,
+        IEnumerable<MetadataReference>? additionalReferences = null)
     {
-        var compilation = CreateCompilation(source, includeHarmonyStubs, includePatchCategory);
+        var compilation = CreateCompilation(source, includeHarmonyStubs, includePatchCategory,
+            additionalReferences: additionalReferences);
         var analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(new HarmonyPatchAnalyzer());
         var withAnalyzers = compilation.WithAnalyzers(analyzers);
         var all = await withAnalyzers.GetAnalyzerDiagnosticsAsync(CancellationToken.None);
@@ -153,10 +196,11 @@ public static class AnalyzerTestHelper
     public static async Task<ImmutableArray<CodeAction>> GetCodeRefactoringsAsync(
         string sourceWithCaret,
         CodeRefactoringProvider provider,
-        bool includePatchCategory = false)
+        bool includePatchCategory = false,
+        IEnumerable<MetadataReference>? additionalReferences = null)
     {
         var (source, span) = ExtractCaretSpan(sourceWithCaret);
-        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory);
+        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory, additionalReferences);
         using (workspace)
         {
             List<CodeAction> actions = [];
@@ -172,10 +216,11 @@ public static class AnalyzerTestHelper
         CodeRefactoringProvider provider,
         string? nestedActionTitle = null,
         bool includePatchCategory = false,
-        string? actionTitle = null)
+        string? actionTitle = null,
+        IEnumerable<MetadataReference>? additionalReferences = null)
     {
         var (source, span) = ExtractCaretSpan(sourceWithCaret);
-        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory);
+        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory, additionalReferences);
         using (workspace)
         {
             List<CodeAction> actions = [];
@@ -234,9 +279,11 @@ public static class AnalyzerTestHelper
         OutputDiagnostics) RunSourceGenerator(
             string source,
             bool includeHarmonyStubs = true,
-            bool includePatchCategory = false)
+            bool includePatchCategory = false,
+            IEnumerable<MetadataReference>? additionalReferences = null)
     {
-        var inputCompilation = CreateCompilation(source, includeHarmonyStubs, includePatchCategory);
+        var inputCompilation = CreateCompilation(source, includeHarmonyStubs, includePatchCategory,
+            additionalReferences: additionalReferences);
         var driver = CSharpGeneratorDriver.Create(new PatchAllSourceGenerator());
         var runResult = driver.RunGeneratorsAndUpdateCompilation(
             inputCompilation,
@@ -256,7 +303,8 @@ public static class AnalyzerTestHelper
 
     private static (AdhocWorkspace Workspace, Document Document) CreateWorkspaceDocument(
         string source,
-        bool includePatchCategory)
+        bool includePatchCategory,
+        IEnumerable<MetadataReference>? additionalReferences = null)
     {
         var workspace = new AdhocWorkspace();
         var projectId = ProjectId.CreateNewId();
@@ -286,6 +334,10 @@ public static class AnalyzerTestHelper
             loader: TextLoader.From(TextAndVersion.Create(SourceText.From(source), version)),
             filePath: "Test.cs"));
 
+        var refs = additionalReferences == null
+            ? DefaultReferences.Value
+            : DefaultReferences.Value.AddRange(additionalReferences);
+
         var projectInfo = ProjectInfo.Create(
             projectId,
             version,
@@ -293,10 +345,11 @@ public static class AnalyzerTestHelper
             "TestAssembly",
             LanguageNames.CSharp,
             compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
-                .WithNullableContextOptions(NullableContextOptions.Enable),
+                .WithNullableContextOptions(NullableContextOptions.Enable)
+                .WithMetadataImportOptions(MetadataImportOptions.Public),
             parseOptions: CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest),
             documents: documents,
-            metadataReferences: DefaultReferences.Value);
+            metadataReferences: refs);
 
         var solution = workspace.CurrentSolution.AddProject(projectInfo);
         workspace.TryApplyChanges(solution);

@@ -38,7 +38,8 @@ internal enum TargetResolutionStatus
     NotApplicable = 0,
     Resolved = 1,
     NotFound = 2,
-    Ambiguous = 3
+    Ambiguous = 3,
+    NotFoundInReferenceAssembly = 4
 }
 
 internal sealed class MergedPatchSpec
@@ -74,11 +75,100 @@ internal sealed class MergedPatchSpec
     }
 }
 
+internal sealed class ResolvedTargetParameter(
+    string name,
+    ITypeSymbol? type,
+    RefKind refKind,
+    IParameterSymbol? symbol = null)
+{
+    public string Name { get; } = name;
+    public ITypeSymbol? Type { get; } = type;
+    public RefKind RefKind { get; } = refKind;
+    public IParameterSymbol? Symbol { get; } = symbol;
+}
+
+internal sealed class ResolvedTargetMethod(
+    INamedTypeSymbol declaringType,
+    string name,
+    bool isStatic,
+    ITypeSymbol? returnType,
+    bool returnsVoid,
+    ImmutableArray<ResolvedTargetParameter> parameters,
+    bool isGenericMethod,
+    bool isAccessible,
+    bool canBeReferencedByName,
+    IMethodSymbol? symbol = null,
+    bool isPropertyIndexer = false,
+    string? propertyName = null)
+{
+    public INamedTypeSymbol DeclaringType { get; } = declaringType;
+    public string Name { get; } = name;
+    public bool IsStatic { get; } = isStatic;
+    public ITypeSymbol? ReturnType { get; } = returnType;
+    public bool ReturnsVoid { get; } = returnsVoid;
+    public ImmutableArray<ResolvedTargetParameter> Parameters { get; } = parameters;
+    public bool IsGenericMethod { get; } = isGenericMethod;
+    public bool IsAccessible { get; } = isAccessible;
+    public bool CanBeReferencedByName { get; } = canBeReferencedByName;
+    public IMethodSymbol? Symbol { get; } = symbol;
+    public bool IsPropertyIndexer { get; } = isPropertyIndexer;
+    public string? PropertyName { get; } = propertyName;
+
+    public static ResolvedTargetMethod FromSymbol(
+        IMethodSymbol method,
+        Compilation compilation,
+        bool isPropertyIndexer = false,
+        string? propertyName = null)
+    {
+        var paramsBuilder = ImmutableArray.CreateBuilder<ResolvedTargetParameter>(method.Parameters.Length);
+        foreach (var p in method.Parameters)
+            paramsBuilder.Add(new ResolvedTargetParameter(p.Name, p.Type, p.RefKind, p));
+
+        return new ResolvedTargetMethod(
+            method.ContainingType,
+            method.Name,
+            method.IsStatic,
+            method.ReturnType,
+            method.ReturnsVoid,
+            paramsBuilder.MoveToImmutable(),
+            method.IsGenericMethod,
+            compilation.IsSymbolAccessibleWithin(method, compilation.Assembly),
+            method.CanBeReferencedByName,
+            method,
+            isPropertyIndexer,
+            propertyName);
+    }
+}
+
+internal sealed class ResolvedTargetField(
+    INamedTypeSymbol declaringType,
+    string name,
+    ITypeSymbol? fieldType,
+    bool isStatic,
+    IFieldSymbol? symbol = null)
+{
+    public INamedTypeSymbol DeclaringType { get; } = declaringType;
+    public string Name { get; } = name;
+    public ITypeSymbol? FieldType { get; } = fieldType;
+    public bool IsStatic { get; } = isStatic;
+    public IFieldSymbol? Symbol { get; } = symbol;
+
+    public static ResolvedTargetField FromSymbol(IFieldSymbol field)
+    {
+        return new ResolvedTargetField(
+            field.ContainingType,
+            field.Name,
+            field.Type,
+            field.IsStatic,
+            field);
+    }
+}
+
 internal sealed class ResolvedPatchTarget(
     TargetResolutionStatus status,
     ITypeSymbol? targetType,
     bool isUnboundGenericTarget,
-    IMethodSymbol? method,
+    ResolvedTargetMethod? method,
     IPropertySymbol? property,
     HarmonyMethodType methodType,
     string memberDisplayName,
@@ -87,7 +177,7 @@ internal sealed class ResolvedPatchTarget(
     public TargetResolutionStatus Status { get; } = status;
     public ITypeSymbol? TargetType { get; } = targetType;
     public bool IsUnboundGenericTarget { get; } = isUnboundGenericTarget;
-    public IMethodSymbol? Method { get; } = method;
+    public ResolvedTargetMethod? Method { get; } = method;
     public IPropertySymbol? Property { get; } = property;
     public HarmonyMethodType MethodType { get; } = methodType;
     public string MemberDisplayName { get; } = memberDisplayName;

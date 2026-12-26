@@ -123,7 +123,7 @@ internal static class HarmonyPatchResolver
                     mergedSpec.MethodType,
                     GetMemberDisplayName(mergedSpec),
                     false)
-                : ResolveTarget(mergedSpec);
+                : ResolveTarget(mergedSpec, compilation);
 
             patchMethods.Add(new HarmonyPatchMethodInfo(
                 method,
@@ -487,7 +487,7 @@ internal static class HarmonyPatchResolver
         return targetType;
     }
 
-    private static ResolvedPatchTarget ResolveTarget(MergedPatchSpec spec)
+    private static ResolvedPatchTarget ResolveTarget(MergedPatchSpec spec, Compilation compilation)
     {
         var targetType = spec.DeclaringType!;
         var isUnboundGeneric = IsUnboundGeneric(targetType);
@@ -497,12 +497,14 @@ internal static class HarmonyPatchResolver
         return spec.MethodType switch
         {
             HarmonyMethodType.Constructor => ResolveConstructor(targetType, searchType, isUnboundGeneric, spec,
-                displayName),
+                displayName, compilation),
             HarmonyMethodType.StaticConstructor => ResolveStaticConstructor(targetType, searchType, isUnboundGeneric,
-                displayName),
-            HarmonyMethodType.Getter => ResolvePropertyAccessor(targetType, searchType, isUnboundGeneric, spec, true),
-            HarmonyMethodType.Setter => ResolvePropertyAccessor(targetType, searchType, isUnboundGeneric, spec, false),
-            _ => ResolveMethod(targetType, searchType, isUnboundGeneric, spec)
+                displayName, compilation),
+            HarmonyMethodType.Getter => ResolvePropertyAccessor(targetType, searchType, isUnboundGeneric, spec, true,
+                compilation),
+            HarmonyMethodType.Setter => ResolvePropertyAccessor(targetType, searchType, isUnboundGeneric, spec, false,
+                compilation),
+            _ => ResolveMethod(targetType, searchType, isUnboundGeneric, spec, compilation)
         };
     }
 
@@ -511,21 +513,32 @@ internal static class HarmonyPatchResolver
         ITypeSymbol searchType,
         bool isUnboundGeneric,
         MergedPatchSpec spec,
-        string displayName)
+        string displayName,
+        Compilation compilation)
     {
         if (searchType is not INamedTypeSymbol named)
             return new ResolvedPatchTarget(TargetResolutionStatus.NotFound, targetType, isUnboundGeneric, null, null,
                 HarmonyMethodType.Constructor, displayName, false);
 
-        List<IMethodSymbol> ctors =
+        List<ResolvedTargetMethod> ctors =
         [
-            .. named.InstanceConstructors.Where(ctor => ctor.MethodKind == MethodKind.Constructor && !ctor.IsStatic)
+            .. named.InstanceConstructors
+                .Where(ctor => ctor.MethodKind == MethodKind.Constructor && !ctor.IsStatic)
+                .Select(ctor => ResolvedTargetMethod.FromSymbol(ctor, compilation))
         ];
+
+        if (ctors.Count == 0 && RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation))
+            ctors = RawMetadataMemberResolver.FindConstructors(named, compilation);
 
         var isOverloaded = ctors.Count > 1;
         if (ctors.Count == 0)
-            return new ResolvedPatchTarget(TargetResolutionStatus.NotFound, targetType, isUnboundGeneric, null, null,
+        {
+            var notFoundStatus = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, false)
+                ? TargetResolutionStatus.NotFoundInReferenceAssembly
+                : TargetResolutionStatus.NotFound;
+            return new ResolvedPatchTarget(notFoundStatus, targetType, isUnboundGeneric, null, null,
                 HarmonyMethodType.Constructor, displayName, false);
+        }
 
         if (spec.ArgumentTypes == null)
             return ctors.Count == 1
@@ -541,7 +554,11 @@ internal static class HarmonyPatchResolver
                 null, HarmonyMethodType.Constructor, displayName, isOverloaded),
             > 1 => new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric, null, null,
                 HarmonyMethodType.Constructor, displayName, isOverloaded),
-            _ => new ResolvedPatchTarget(TargetResolutionStatus.NotFound, targetType, isUnboundGeneric, null, null,
+            _ => new ResolvedPatchTarget(
+                RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, false)
+                    ? TargetResolutionStatus.NotFoundInReferenceAssembly
+                    : TargetResolutionStatus.NotFound,
+                targetType, isUnboundGeneric, null, null,
                 HarmonyMethodType.Constructor, displayName, isOverloaded)
         };
     }
@@ -550,15 +567,43 @@ internal static class HarmonyPatchResolver
         ITypeSymbol targetType,
         ITypeSymbol searchType,
         bool isUnboundGeneric,
-        string displayName)
+        string displayName,
+        Compilation compilation)
     {
         if (searchType is INamedTypeSymbol named)
+        {
             foreach (var cctor in named.StaticConstructors.Where(cctor =>
                          !cctor.IsImplicitlyDeclared || named.StaticConstructors.Length == 1))
-                return new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric, cctor,
-                    null, HarmonyMethodType.StaticConstructor, displayName, false);
+                return new ResolvedPatchTarget(
+                    TargetResolutionStatus.Resolved,
+                    targetType,
+                    isUnboundGeneric,
+                    ResolvedTargetMethod.FromSymbol(cctor, compilation),
+                    null,
+                    HarmonyMethodType.StaticConstructor,
+                    displayName,
+                    false);
 
-        return new ResolvedPatchTarget(TargetResolutionStatus.NotFound, targetType, isUnboundGeneric, null, null,
+            if (RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation))
+            {
+                var rawCctor = RawMetadataMemberResolver.FindStaticConstructor(named, compilation);
+                if (rawCctor != null)
+                    return new ResolvedPatchTarget(
+                        TargetResolutionStatus.Resolved,
+                        targetType,
+                        isUnboundGeneric,
+                        rawCctor,
+                        null,
+                        HarmonyMethodType.StaticConstructor,
+                        displayName,
+                        false);
+            }
+        }
+
+        var notFoundStatus = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, false)
+            ? TargetResolutionStatus.NotFoundInReferenceAssembly
+            : TargetResolutionStatus.NotFound;
+        return new ResolvedPatchTarget(notFoundStatus, targetType, isUnboundGeneric, null, null,
             HarmonyMethodType.StaticConstructor, displayName, false);
     }
 
@@ -567,7 +612,8 @@ internal static class HarmonyPatchResolver
         ITypeSymbol searchType,
         bool isUnboundGeneric,
         MergedPatchSpec spec,
-        bool isGetter)
+        bool isGetter,
+        Compilation compilation)
     {
         var propName = spec.MethodName ?? string.Empty;
         var methodType = isGetter ? HarmonyMethodType.Getter : HarmonyMethodType.Setter;
@@ -604,68 +650,182 @@ internal static class HarmonyPatchResolver
             allMatchingProps.AddRange(levelMatches);
         }
 
-        var isOverloaded = totalCount > 1;
-        if (allMatchingProps.Count == 0)
-            return new ResolvedPatchTarget(TargetResolutionStatus.NotFound, targetType, isUnboundGeneric, null, null,
-                methodType, propName, false);
-
-        foreach (var current in EnumerateTypeHierarchy(searchType))
+        if (allMatchingProps.Count > 0)
         {
-            List<IPropertySymbol> levelProps =
-            [
-                .. allMatchingProps.Where(prop => SymbolEqualityComparer.Default.Equals(prop.ContainingType, current))
-            ];
-
-            if (levelProps.Count == 0)
-                continue;
-
-            if (spec.ArgumentTypes == null)
+            var isOverloaded = totalCount > 1;
+            foreach (var current in EnumerateTypeHierarchy(searchType))
             {
-                if (levelProps.Count == 1)
+                List<IPropertySymbol> levelProps =
+                [
+                    .. allMatchingProps.Where(prop =>
+                        SymbolEqualityComparer.Default.Equals(prop.ContainingType, current))
+                ];
+
+                if (levelProps.Count == 0)
+                    continue;
+
+                if (spec.ArgumentTypes == null)
                 {
-                    var p = levelProps[0];
-                    var accessor = (isGetter ? p.GetMethod : p.SetMethod)!;
-                    return new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric,
-                        accessor, p, methodType, propName, isOverloaded);
+                    if (levelProps.Count == 1)
+                    {
+                        var p = levelProps[0];
+                        var accessor = (isGetter ? p.GetMethod : p.SetMethod)!;
+                        return new ResolvedPatchTarget(
+                            TargetResolutionStatus.Resolved,
+                            targetType,
+                            isUnboundGeneric,
+                            ResolvedTargetMethod.FromSymbol(accessor, compilation, p.IsIndexer, p.Name),
+                            p,
+                            methodType,
+                            propName,
+                            isOverloaded);
+                    }
+
+                    return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric, null,
+                        null, methodType, propName, true);
                 }
 
-                return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric, null,
-                    null, methodType, propName, true);
+                List<IPropertySymbol> sigMatches =
+                [
+                    .. from p in levelProps
+                    let accessor = (isGetter ? p.GetMethod : p.SetMethod)!
+                    where ParametersMatch(p.Parameters, spec.ArgumentTypes.Value, spec.ArgumentVariations) ||
+                          ParametersMatch(accessor.Parameters, spec.ArgumentTypes.Value, spec.ArgumentVariations)
+                    select p
+                ];
+
+                switch (sigMatches.Count)
+                {
+                    case 1:
+                    {
+                        var p = sigMatches[0];
+                        var accessor = (isGetter ? p.GetMethod : p.SetMethod)!;
+                        return new ResolvedPatchTarget(
+                            TargetResolutionStatus.Resolved,
+                            targetType,
+                            isUnboundGeneric,
+                            ResolvedTargetMethod.FromSymbol(accessor, compilation, p.IsIndexer, p.Name),
+                            p,
+                            methodType,
+                            propName,
+                            isOverloaded);
+                    }
+                    case > 1:
+                        return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric,
+                            null, null, methodType, propName, isOverloaded);
+                }
             }
 
-            List<IPropertySymbol> sigMatches =
-            [
-                .. from p in levelProps
-                let accessor = (isGetter ? p.GetMethod : p.SetMethod)!
-                where ParametersMatch(p.Parameters, spec.ArgumentTypes.Value, spec.ArgumentVariations) ||
-                      ParametersMatch(accessor.Parameters, spec.ArgumentTypes.Value, spec.ArgumentVariations)
-                select p
-            ];
+            var fastNotFound = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, true)
+                ? TargetResolutionStatus.NotFoundInReferenceAssembly
+                : TargetResolutionStatus.NotFound;
+            return new ResolvedPatchTarget(fastNotFound, targetType, isUnboundGeneric, null, null, methodType, propName,
+                isOverloaded);
+        }
 
-            switch (sigMatches.Count)
+        // Raw metadata fallback for unpublicized external DLLs
+        if (RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation))
+        {
+            var rawLevels =
+                new List<List<(ResolvedTargetMethod Accessor, ImmutableArray<ResolvedTargetParameter> PropertyParameters
+                    )>>();
+            var rawTotalCount = 0;
+
+            foreach (var current in EnumerateTypeHierarchy(searchType))
             {
-                case 1:
+                if (current is not INamedTypeSymbol namedCurrent)
+                    continue;
+
+                List<(ResolvedTargetMethod Accessor, ImmutableArray<ResolvedTargetParameter> PropertyParameters)>
+                    levelAccessors;
+                if (RawMetadataMemberResolver.IsExternalAssemblyType(namedCurrent, compilation))
+                    levelAccessors =
+                        RawMetadataMemberResolver.FindPropertyAccessors(namedCurrent, propName, isGetter, compilation);
+                else
                 {
-                    var p = sigMatches[0];
-                    var accessor = (isGetter ? p.GetMethod : p.SetMethod)!;
-                    return new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric,
-                        accessor, p, methodType, propName, isOverloaded);
+                    levelAccessors = [];
+                    foreach (var member in namedCurrent.GetMembers())
+                    {
+                        if (member is not IPropertySymbol prop)
+                            continue;
+
+                        var nameMatches = propName.Length == 0
+                            ? prop.IsIndexer
+                            : string.Equals(prop.Name, propName, StringComparison.Ordinal) ||
+                              string.Equals(prop.MetadataName, propName, StringComparison.Ordinal);
+                        if (!nameMatches)
+                            continue;
+
+                        var accessor = isGetter ? prop.GetMethod : prop.SetMethod;
+                        if (accessor == null)
+                            continue;
+
+                        var resolvedAccessor =
+                            ResolvedTargetMethod.FromSymbol(accessor, compilation, prop.IsIndexer, prop.Name);
+                        var propParams = prop.Parameters
+                            .Select(p => new ResolvedTargetParameter(p.Name, p.Type, p.RefKind, p)).ToImmutableArray();
+                        levelAccessors.Add((resolvedAccessor, propParams));
+                    }
                 }
-                case > 1:
-                    return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric, null,
-                        null, methodType, propName, isOverloaded);
+
+                if (levelAccessors.Count > 0)
+                {
+                    rawTotalCount += levelAccessors.Count;
+                    rawLevels.Add(levelAccessors);
+                }
+            }
+
+            if (rawLevels.Count > 0)
+            {
+                var isOverloaded = rawTotalCount > 1;
+                foreach (var levelAccessors in rawLevels)
+                {
+                    if (spec.ArgumentTypes == null)
+                        return levelAccessors.Count == 1
+                            ? new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric,
+                                levelAccessors[0].Accessor, null, methodType, propName, isOverloaded)
+                            : new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric,
+                                null, null, methodType, propName, true);
+
+                    var sigMatches = levelAccessors
+                        .Where(a => ParametersMatch(a.PropertyParameters, spec.ArgumentTypes.Value,
+                                        spec.ArgumentVariations) ||
+                                    ParametersMatch(a.Accessor.Parameters, spec.ArgumentTypes.Value,
+                                        spec.ArgumentVariations))
+                        .ToList();
+
+                    switch (sigMatches.Count)
+                    {
+                        case 1:
+                            return new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType,
+                                isUnboundGeneric, sigMatches[0].Accessor, null, methodType, propName, isOverloaded);
+                        case > 1:
+                            return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType,
+                                isUnboundGeneric, null, null, methodType, propName, isOverloaded);
+                    }
+                }
+
+                var rawNotFound = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, true)
+                    ? TargetResolutionStatus.NotFoundInReferenceAssembly
+                    : TargetResolutionStatus.NotFound;
+                return new ResolvedPatchTarget(rawNotFound, targetType, isUnboundGeneric, null, null, methodType,
+                    propName, isOverloaded);
             }
         }
 
-        return new ResolvedPatchTarget(TargetResolutionStatus.NotFound, targetType, isUnboundGeneric, null, null,
-            methodType, propName, isOverloaded);
+        var notFoundStatus = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, true)
+            ? TargetResolutionStatus.NotFoundInReferenceAssembly
+            : TargetResolutionStatus.NotFound;
+        return new ResolvedPatchTarget(notFoundStatus, targetType, isUnboundGeneric, null, null, methodType, propName,
+            false);
     }
 
     private static ResolvedPatchTarget ResolveMethod(
         ITypeSymbol targetType,
         ITypeSymbol searchType,
         bool isUnboundGeneric,
-        MergedPatchSpec spec)
+        MergedPatchSpec spec,
+        Compilation compilation)
     {
         var methodName = spec.MethodName ?? string.Empty;
         var totalCandidates = 0;
@@ -678,47 +838,118 @@ internal static class HarmonyPatchResolver
                 m.MethodKind != MethodKind.Destructor)
                 totalCandidates++;
 
-        var isOverloaded = totalCandidates > 1;
-        if (totalCandidates == 0)
-            return new ResolvedPatchTarget(TargetResolutionStatus.NotFound, targetType, isUnboundGeneric, null, null,
-                spec.MethodType, methodName, false);
-
-        foreach (var current in EnumerateTypeHierarchy(searchType))
+        if (totalCandidates > 0)
         {
-            List<IMethodSymbol> levelMethods = [];
-            foreach (var member in current.GetMembers(methodName))
-                if (member is IMethodSymbol m &&
-                    m.MethodKind != MethodKind.Constructor &&
-                    m.MethodKind != MethodKind.StaticConstructor &&
-                    m.MethodKind != MethodKind.Destructor)
-                    levelMethods.Add(m);
-
-            if (levelMethods.Count == 0)
-                continue;
-
-            if (spec.ArgumentTypes == null)
-                return levelMethods.Count == 1
-                    ? new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric,
-                        levelMethods[0], null, spec.MethodType, methodName, isOverloaded)
-                    :
-                    // If a subclass overrides/hides multiple overloads vs defines multiple overloads:
-                    new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric, null, null,
-                        spec.MethodType, methodName, true);
-
-            var matches = FilterBySignature(levelMethods, spec.ArgumentTypes.Value, spec.ArgumentVariations);
-            switch (matches.Count)
+            var isOverloaded = totalCandidates > 1;
+            foreach (var current in EnumerateTypeHierarchy(searchType))
             {
-                case 1:
-                    return new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric,
-                        matches[0], null, spec.MethodType, methodName, isOverloaded);
-                case > 1:
-                    return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric, null,
-                        null, spec.MethodType, methodName, isOverloaded);
+                List<ResolvedTargetMethod> levelMethods = [];
+                foreach (var member in current.GetMembers(methodName))
+                    if (member is IMethodSymbol m &&
+                        m.MethodKind != MethodKind.Constructor &&
+                        m.MethodKind != MethodKind.StaticConstructor &&
+                        m.MethodKind != MethodKind.Destructor)
+                        levelMethods.Add(ResolvedTargetMethod.FromSymbol(m, compilation));
+
+                if (levelMethods.Count == 0)
+                    continue;
+
+                if (spec.ArgumentTypes == null)
+                    return levelMethods.Count == 1
+                        ? new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric,
+                            levelMethods[0], null, spec.MethodType, methodName, isOverloaded)
+                        : // If a subclass overrides/hides multiple overloads vs defines multiple overloads:
+                        new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric, null,
+                            null, spec.MethodType, methodName, true);
+
+                var matches = FilterBySignature(levelMethods, spec.ArgumentTypes.Value, spec.ArgumentVariations);
+                switch (matches.Count)
+                {
+                    case 1:
+                        return new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric,
+                            matches[0], null, spec.MethodType, methodName, isOverloaded);
+                    case > 1:
+                        return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric,
+                            null, null, spec.MethodType, methodName, isOverloaded);
+                }
+            }
+
+            var fastNotFound = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, true)
+                ? TargetResolutionStatus.NotFoundInReferenceAssembly
+                : TargetResolutionStatus.NotFound;
+            return new ResolvedPatchTarget(fastNotFound, targetType, isUnboundGeneric, null, null, spec.MethodType,
+                methodName, isOverloaded);
+        }
+
+        // Raw metadata fallback for unpublicized external DLLs
+        if (RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation))
+        {
+            var rawLevels = new List<List<ResolvedTargetMethod>>();
+            var rawTotalCandidates = 0;
+
+            foreach (var current in EnumerateTypeHierarchy(searchType))
+            {
+                if (current is not INamedTypeSymbol namedCurrent)
+                    continue;
+
+                List<ResolvedTargetMethod> levelMethods;
+                if (RawMetadataMemberResolver.IsExternalAssemblyType(namedCurrent, compilation))
+                    levelMethods = RawMetadataMemberResolver.FindMethods(namedCurrent, methodName, compilation);
+                else
+                {
+                    levelMethods = [];
+                    foreach (var member in namedCurrent.GetMembers(methodName))
+                        if (member is IMethodSymbol m &&
+                            m.MethodKind != MethodKind.Constructor &&
+                            m.MethodKind != MethodKind.StaticConstructor &&
+                            m.MethodKind != MethodKind.Destructor)
+                            levelMethods.Add(ResolvedTargetMethod.FromSymbol(m, compilation));
+                }
+
+                if (levelMethods.Count > 0)
+                {
+                    rawTotalCandidates += levelMethods.Count;
+                    rawLevels.Add(levelMethods);
+                }
+            }
+
+            if (rawLevels.Count > 0)
+            {
+                var isOverloaded = rawTotalCandidates > 1;
+                foreach (var levelMethods in rawLevels)
+                {
+                    if (spec.ArgumentTypes == null)
+                        return levelMethods.Count == 1
+                            ? new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType, isUnboundGeneric,
+                                levelMethods[0], null, spec.MethodType, methodName, isOverloaded)
+                            : new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric,
+                                null, null, spec.MethodType, methodName, true);
+
+                    var matches = FilterBySignature(levelMethods, spec.ArgumentTypes.Value, spec.ArgumentVariations);
+                    switch (matches.Count)
+                    {
+                        case 1:
+                            return new ResolvedPatchTarget(TargetResolutionStatus.Resolved, targetType,
+                                isUnboundGeneric, matches[0], null, spec.MethodType, methodName, isOverloaded);
+                        case > 1:
+                            return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType,
+                                isUnboundGeneric, null, null, spec.MethodType, methodName, isOverloaded);
+                    }
+                }
+
+                var rawNotFound = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, true)
+                    ? TargetResolutionStatus.NotFoundInReferenceAssembly
+                    : TargetResolutionStatus.NotFound;
+                return new ResolvedPatchTarget(rawNotFound, targetType, isUnboundGeneric, null, null, spec.MethodType,
+                    methodName, isOverloaded);
             }
         }
 
-        return new ResolvedPatchTarget(TargetResolutionStatus.NotFound, targetType, isUnboundGeneric, null, null,
-            spec.MethodType, methodName, isOverloaded);
+        var notFoundStatus = RawMetadataMemberResolver.IsInStrippedReferenceAssembly(searchType, compilation, true)
+            ? TargetResolutionStatus.NotFoundInReferenceAssembly
+            : TargetResolutionStatus.NotFound;
+        return new ResolvedPatchTarget(notFoundStatus, targetType, isUnboundGeneric, null, null, spec.MethodType,
+            methodName, false);
     }
 
     public static IEnumerable<ITypeSymbol> EnumerateTypeHierarchy(ITypeSymbol type)
@@ -739,12 +970,12 @@ internal static class HarmonyPatchResolver
             yield return iface;
     }
 
-    private static List<IMethodSymbol> FilterBySignature(
-        List<IMethodSymbol> methods,
+    private static List<ResolvedTargetMethod> FilterBySignature(
+        List<ResolvedTargetMethod> methods,
         ImmutableArray<ITypeSymbol> argTypes,
         ImmutableArray<HarmonyArgumentType>? argVariations)
     {
-        List<IMethodSymbol> matches =
+        List<ResolvedTargetMethod> matches =
         [
             .. methods.Where(m => ParametersMatch(m.Parameters, argTypes, argVariations))
         ];
@@ -760,9 +991,27 @@ internal static class HarmonyPatchResolver
         if (parameters.Length != argTypes.Length)
             return false;
 
+        var builder = ImmutableArray.CreateBuilder<ResolvedTargetParameter>(parameters.Length);
+        foreach (var p in parameters)
+            builder.Add(new ResolvedTargetParameter(p.Name, p.Type, p.RefKind, p));
+
+        return ParametersMatch(builder.MoveToImmutable(), argTypes, argVariations);
+    }
+
+    private static bool ParametersMatch(
+        ImmutableArray<ResolvedTargetParameter> parameters,
+        ImmutableArray<ITypeSymbol> argTypes,
+        ImmutableArray<HarmonyArgumentType>? argVariations)
+    {
+        if (parameters.Length != argTypes.Length)
+            return false;
+
         for (var i = 0; i < parameters.Length; i++)
         {
             var param = parameters[i];
+            if (param.Type == null)
+                return false;
+
             var expectedType = argTypes[i];
 
             if (argVariations.HasValue && i < argVariations.Value.Length)
@@ -828,21 +1077,31 @@ internal static class HarmonyPatchResolver
         return conversion.IsIdentity || (conversion.IsImplicit && (conversion.IsReference || conversion.IsBoxing));
     }
 
-    public static IFieldSymbol? FindField(ITypeSymbol type, string fieldName)
+    public static ResolvedTargetField? FindField(ITypeSymbol type, string fieldName, Compilation compilation)
     {
         var searchType = GetSearchType(type);
         foreach (var current in EnumerateTypeHierarchy(searchType))
         foreach (var member in current.GetMembers(fieldName))
             if (member is IFieldSymbol field)
-                return field;
+                return ResolvedTargetField.FromSymbol(field);
+
+        if (RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation))
+            foreach (var current in EnumerateTypeHierarchy(searchType))
+                if (current is INamedTypeSymbol namedCurrent &&
+                    RawMetadataMemberResolver.IsExternalAssemblyType(namedCurrent, compilation))
+                {
+                    var rawField = RawMetadataMemberResolver.FindField(namedCurrent, fieldName, compilation);
+                    if (rawField != null)
+                        return rawField;
+                }
 
         return null;
     }
 
-    public static IParameterSymbol? ResolveOriginalParameter(
+    public static ResolvedTargetParameter? ResolveOriginalParameter(
         IMethodSymbol patchMethod,
         IParameterSymbol patchParam,
-        IMethodSymbol targetMethod)
+        ResolvedTargetMethod targetMethod)
     {
         // 1. Parameter-level [HarmonyArgument("name")] or [HarmonyArgument(index)]
         foreach (var first in from attr in patchParam.GetAttributes()
@@ -883,10 +1142,10 @@ internal static class HarmonyPatchResolver
         return FindParameterByName(targetMethod, patchParam.Name);
     }
 
-    private static IParameterSymbol? FindParameterFromAliasAttributes(
+    private static ResolvedTargetParameter? FindParameterFromAliasAttributes(
         ISymbol symbol,
         string aliasName,
-        IMethodSymbol targetMethod)
+        ResolvedTargetMethod targetMethod)
     {
         foreach (var attr in symbol.GetAttributes().Where(attr =>
                      HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyArgumentAttribute)))
@@ -908,7 +1167,7 @@ internal static class HarmonyPatchResolver
         return null;
     }
 
-    private static IParameterSymbol? FindParameterByName(IMethodSymbol targetMethod, string name)
+    private static ResolvedTargetParameter? FindParameterByName(ResolvedTargetMethod targetMethod, string name)
     {
         return Enumerable.FirstOrDefault(targetMethod.Parameters,
             p => string.Equals(p.Name, name, StringComparison.Ordinal));
@@ -917,7 +1176,7 @@ internal static class HarmonyPatchResolver
     public static ImmutableArray<AvailableParameterCandidate> GetAvailableInjectedParameters(
         IMethodSymbol patchMethod,
         PatchKind kind,
-        IMethodSymbol targetMethod,
+        ResolvedTargetMethod targetMethod,
         ITypeSymbol targetType,
         Compilation compilation)
     {
@@ -925,7 +1184,7 @@ internal static class HarmonyPatchResolver
             return ImmutableArray<AvailableParameterCandidate>.Empty;
 
         var existingNames = new HashSet<string>(StringComparer.Ordinal);
-        var satisfiedOriginals = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
+        var satisfiedOriginals = new HashSet<ResolvedTargetParameter>();
 
         foreach (var p in patchMethod.Parameters)
         {
@@ -940,7 +1199,7 @@ internal static class HarmonyPatchResolver
         // 1. __instance (only if target is non-static; ref for value type)
         if (!targetMethod.IsStatic && !existingNames.Contains(HarmonySymbols.InstanceParam))
         {
-            var instanceType = IsUnboundGeneric(targetType) ? targetMethod.ContainingType : targetType;
+            var instanceType = IsUnboundGeneric(targetType) ? targetMethod.DeclaringType : targetType;
             var refKind = instanceType.IsValueType ? RefKind.Ref : RefKind.None;
             candidates.Add(new AvailableParameterCandidate(
                 HarmonySymbols.InstanceParam,
@@ -959,26 +1218,28 @@ internal static class HarmonyPatchResolver
                 HarmonySymbols.ResultParam,
                 returnType,
                 RefKind.Ref,
-                null,
+                returnType == null ? "object" : null,
                 null,
                 "result (ref)"));
             candidates.Add(new AvailableParameterCandidate(
                 HarmonySymbols.ResultParam,
                 returnType,
                 RefKind.None,
-                null,
+                returnType == null ? "object" : null,
                 null,
                 "result"));
         }
 
         // 3. Original parameters
         foreach (var origParam in targetMethod.Parameters.Where(origParam =>
-                     !satisfiedOriginals.Contains(origParam) && !existingNames.Contains(origParam.Name)))
+                     !string.IsNullOrEmpty(origParam.Name) &&
+                     !satisfiedOriginals.Contains(origParam) &&
+                     !existingNames.Contains(origParam.Name)))
             candidates.Add(new AvailableParameterCandidate(
                 origParam.Name,
                 origParam.Type,
                 origParam.RefKind,
-                null,
+                origParam.Type == null ? "object" : null,
                 null,
                 "original parameter"));
 
