@@ -11,5 +11,4 @@ internal static class DiagnosticIds
     public const string InvalidInjectedParameter = "HARM007";
     public const string MissingHarmonyPatchAttribute = "HARM008";
     public const string UseNameofInsteadOfString = "HARM009";
-    public const string AvailableParameters = "HARM010";
 }

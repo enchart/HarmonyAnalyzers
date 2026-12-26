@@ -11,4 +11,3 @@ HARM006 | Harmony.Usage | Error | HarmonyPatchAnalyzer
 HARM007 | Harmony.Usage | Error | HarmonyPatchAnalyzer
 HARM008 | Harmony.Usage | Warning | HarmonyPatchAnalyzer
 HARM009 | Harmony.Style | Info | HarmonyPatchAnalyzer
-HARM010 | Harmony.Usage | Hidden | HarmonyPatchAnalyzer

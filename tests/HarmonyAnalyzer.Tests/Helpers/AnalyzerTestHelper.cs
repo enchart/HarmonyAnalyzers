@@ -11,6 +11,7 @@ using HarmonyAnalyzer.Generator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis.CodeRefactorings;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
@@ -147,6 +148,74 @@ public static class AnalyzerTestHelper
             var newText = await changedDoc.GetTextAsync(CancellationToken.None);
             return newText.ToString();
         }
+    }
+
+    public static async Task<ImmutableArray<CodeAction>> GetCodeRefactoringsAsync(
+        string sourceWithCaret,
+        CodeRefactoringProvider provider,
+        bool includePatchCategory = false)
+    {
+        var (source, span) = ExtractCaretSpan(sourceWithCaret);
+        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory);
+        using (workspace)
+        {
+            List<CodeAction> actions = [];
+            var context =
+                new CodeRefactoringContext(document, span, action => actions.Add(action), CancellationToken.None);
+            await provider.ComputeRefactoringsAsync(context);
+            return [.. actions];
+        }
+    }
+
+    public static async Task<string> ApplyCodeRefactoringAsync(
+        string sourceWithCaret,
+        CodeRefactoringProvider provider,
+        string? nestedActionTitle = null,
+        bool includePatchCategory = false,
+        string? actionTitle = null)
+    {
+        var (source, span) = ExtractCaretSpan(sourceWithCaret);
+        var (workspace, document) = CreateWorkspaceDocument(source, includePatchCategory);
+        using (workspace)
+        {
+            List<CodeAction> actions = [];
+            var context =
+                new CodeRefactoringContext(document, span, action => actions.Add(action), CancellationToken.None);
+            await provider.ComputeRefactoringsAsync(context);
+            if (actions.Count == 0)
+                throw new InvalidOperationException("No code refactorings registered at the specified span.");
+
+            var actionToApply = actions[0];
+            if (actionTitle != null)
+                actionToApply = actions.FirstOrDefault(a => a.Title == actionTitle)
+                                ?? throw new InvalidOperationException(
+                                    $"Action '{actionTitle}' not found. Available: [{string.Join(", ", actions.Select(a => a.Title))}]");
+
+            if (nestedActionTitle != null)
+            {
+                var nested = GetNestedActions(actionToApply);
+                actionToApply = nested.FirstOrDefault(a => a.Title == nestedActionTitle)
+                                ?? throw new InvalidOperationException(
+                                    $"Nested action '{nestedActionTitle}' not found. Available: [{string.Join(", ", nested.Select(a => a.Title))}]");
+            }
+
+            var operations = await actionToApply.GetOperationsAsync(CancellationToken.None);
+            var applyOp = operations.OfType<ApplyChangesOperation>().Single();
+            var changedSolution = applyOp.ChangedSolution;
+            var changedDoc = changedSolution.GetDocument(document.Id)!;
+            var newText = await changedDoc.GetTextAsync(CancellationToken.None);
+            return newText.ToString();
+        }
+    }
+
+    private static (string Source, TextSpan Span) ExtractCaretSpan(string sourceWithCaret)
+    {
+        var markerIndex = sourceWithCaret.IndexOf("$$", StringComparison.Ordinal);
+        if (markerIndex < 0)
+            throw new ArgumentException("Source must contain a '$$' caret marker.", nameof(sourceWithCaret));
+
+        var source = sourceWithCaret.Remove(markerIndex, 2);
+        return (source, new TextSpan(markerIndex, 0));
     }
 
     public static ImmutableArray<CodeAction> GetNestedActions(CodeAction action)

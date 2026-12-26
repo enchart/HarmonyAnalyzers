@@ -21,8 +21,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
         DiagnosticDescriptors.InvalidReturnType,
         DiagnosticDescriptors.InvalidInjectedParameter,
         DiagnosticDescriptors.MissingHarmonyPatchAttribute,
-        DiagnosticDescriptors.UseNameofInsteadOfString,
-        DiagnosticDescriptors.AvailableParameters);
+        DiagnosticDescriptors.UseNameofInsteadOfString);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -260,23 +259,6 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
 
             // Parameter validation: HARM004, HARM005, HARM007
             ValidateParameters(context, compilation, patchMethod, targetMethod, targetType, methodDecl);
-
-            // HARM010: Hidden autocomplete trigger for available Harmony parameters
-            if (methodDecl == null ||
-                patchInfo.Kind is not (PatchKind.Prefix or PatchKind.Postfix or PatchKind.Finalizer))
-                continue;
-            var available = HarmonyPatchResolver.GetAvailableInjectedParameters(
-                patchMethod,
-                patchInfo.Kind,
-                targetMethod,
-                targetType,
-                compilation);
-
-            if (available.Length > 0)
-                context.ReportDiagnostic(Diagnostic.Create(
-                    DiagnosticDescriptors.AvailableParameters,
-                    methodDecl.ParameterList.GetLocation(),
-                    patchMethod.Name));
         }
     }
 

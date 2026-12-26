@@ -56,10 +56,4 @@ internal static class DiagnosticDescriptors
         "Use 'nameof({0}.{1})' instead of string literal \"{1}\"", StyleCategory,
         DiagnosticSeverity.Info, true,
         "Prefer nameof(...) when referencing accessible target members in [HarmonyPatch].");
-
-    public static readonly DiagnosticDescriptor AvailableParameters = new(
-        DiagnosticIds.AvailableParameters, "Available Harmony parameters",
-        "Additional Harmony parameters are available for '{0}'", UsageCategory,
-        DiagnosticSeverity.Info, true,
-        "Triggers quick fixes to inject valid Harmony parameters into the patch method.");
 }
