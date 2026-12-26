@@ -1,9 +1,20 @@
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using HarmonyAnalyzer.Analyzers;
+using HarmonyAnalyzer.Generator;
 using HarmonyAnalyzer.Tests.Helpers;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace HarmonyAnalyzer.Tests;
 
-public class SourceGeneratorTests
+public class SourceGeneratorTests(ITestOutputHelper output)
 {
     [Fact]
     public void Generator_SkipsWhenNoHarmonyOrNoPatchClasses()
@@ -437,5 +448,218 @@ public class SourceGeneratorTests
         Assert.Contains("global::Game.CorePartialPatch.__ApplyGeneratedPatches(harmony);", generated);
         Assert.Contains("typeof(global::Game.UiPartialPatch).GetMethod(nameof(Prefix)", generated);
         Assert.Contains("typeof(global::Game.CorePartialPatch).GetMethod(nameof(Postfix)", generated);
+    }
+
+    [Fact]
+    public async Task WarmVsColdTiming_GeneratorAndAnalyzer()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly("""
+                                                                namespace ExternalGame
+                                                                {
+                                                                    public class NetSession
+                                                                    {
+                                                                        private int _token;
+                                                                        private int SecretProp { get => _token; set => _token = value; }
+                                                                        private void HandlePacket(int id, string payload) { _token = id; }
+                                                                        public void Ping() { }
+                                                                    }
+                                                                }
+                                                                """, "ExternalTimingLib");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalGame;
+
+                              namespace Mod
+                              {
+                                  [HarmonyPatch(typeof(NetSession), "HandlePacket")]
+                                  public static partial class HandlePacketPatch
+                                  {
+                                      private static void Prefix(NetSession __instance, int id, string payload) { }
+                                  }
+
+                                  [HarmonyPatch(typeof(NetSession), "SecretProp", MethodType.Getter)]
+                                  public static class SecretPropPatch
+                                  {
+                                      private static void Postfix(ref int __result) { }
+                                  }
+
+                                  [HarmonyPatch(typeof(NetSession), nameof(NetSession.Ping))]
+                                  public static class PingPatch
+                                  {
+                                      private static void Postfix() { }
+                                  }
+                              }
+                              """;
+
+        var compilation = AnalyzerTestHelper.CreateCompilation(source, additionalReferences: [extRef]);
+        var generator = new PatchAllSourceGenerator().AsSourceGenerator();
+        var analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(new HarmonyPatchAnalyzer());
+
+        var genTimes = new double[6];
+        var anaTimes = new double[6];
+
+        for (var i = 0; i < 6; i++)
+        {
+            var swGen = Stopwatch.StartNew();
+            var driver = CSharpGeneratorDriver.Create(generator);
+            driver.RunGeneratorsAndUpdateCompilation(compilation, out var updatedComp, out var genDiags);
+            swGen.Stop();
+            genTimes[i] = swGen.Elapsed.TotalMilliseconds;
+            Assert.Empty(genDiags);
+
+            var swAna = Stopwatch.StartNew();
+            var withAnalyzers = updatedComp.WithAnalyzers(analyzers);
+            var anaDiags = await withAnalyzers.GetAnalyzerDiagnosticsAsync(CancellationToken.None);
+            swAna.Stop();
+            anaTimes[i] = swAna.Elapsed.TotalMilliseconds;
+            Assert.DoesNotContain(anaDiags, d => d.Severity == DiagnosticSeverity.Error);
+        }
+
+        output.WriteLine(
+            $"Generator (ms): cold={genTimes[0]:F2}, warm=[{string.Join(", ", genTimes.Skip(1).Select(t => t.ToString("F2")))}], warmAvg={genTimes.Skip(1).Average():F2}");
+        output.WriteLine(
+            $"Analyzer  (ms): cold={anaTimes[0]:F2}, warm=[{string.Join(", ", anaTimes.Skip(1).Select(t => t.ToString("F2")))}], warmAvg={anaTimes.Skip(1).Average():F2}");
+    }
+
+    [Fact]
+    public void IncrementalGenerator_MethodBodyEdit_CachesOutput()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly("""
+                                                                namespace ExternalGame
+                                                                {
+                                                                    public class SecretEngine
+                                                                    {
+                                                                        private void TickInternal(int frame) { }
+                                                                    }
+                                                                }
+                                                                """, "ExternalIncrementalLib");
+
+        const string sourceV1 = """
+                                using HarmonyLib;
+                                using ExternalGame;
+
+                                namespace Mod
+                                {
+                                    public class LocalTarget
+                                    {
+                                        public void Run(int value) { }
+                                    }
+
+                                    [HarmonyPatch(typeof(LocalTarget), nameof(LocalTarget.Run))]
+                                    public static partial class LocalPatch
+                                    {
+                                        private static void Prefix(int value)
+                                        {
+                                            var marker = value + 1;
+                                        }
+                                    }
+
+                                    [HarmonyPatch(typeof(SecretEngine), "TickInternal")]
+                                    public static class ExternalPatch
+                                    {
+                                        private static void Postfix(SecretEngine __instance, int frame)
+                                        {
+                                            var seen = frame;
+                                        }
+                                    }
+                                }
+                                """;
+
+        var sourceV2 = sourceV1.Replace("var marker = value + 1;", "var marker = value + 42;");
+
+        var compilation1 = AnalyzerTestHelper.CreateCompilation(sourceV1, additionalReferences: [extRef]);
+        var originalTree = compilation1.SyntaxTrees.Single(t => t.FilePath == "Test.cs");
+        var updatedTree = CSharpSyntaxTree.ParseText(
+            sourceV2,
+            (CSharpParseOptions)originalTree.Options,
+            originalTree.FilePath);
+        var compilation2 = compilation1.ReplaceSyntaxTree(originalTree, updatedTree);
+
+        var driverOptions = new GeneratorDriverOptions(
+            IncrementalGeneratorOutputKind.None,
+            true);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new PatchAllSourceGenerator().AsSourceGenerator()],
+            driverOptions: driverOptions);
+
+        driver = driver.RunGenerators(compilation1);
+        var result1 = driver.GetRunResult().Results.Single();
+        Assert.Single(result1.GeneratedSources);
+        Assert.Empty(result1.Diagnostics);
+
+        driver = driver.RunGenerators(compilation2);
+        var result2 = driver.GetRunResult().Results.Single();
+        Assert.Single(result2.GeneratedSources);
+        Assert.Empty(result2.Diagnostics);
+
+        var outputSteps = result2.TrackedOutputSteps
+            .SelectMany(kvp => kvp.Value)
+            .SelectMany(step => step.Outputs)
+            .ToList();
+        Assert.NotEmpty(outputSteps);
+        Assert.All(outputSteps, stepOutput =>
+            Assert.True(
+                stepOutput.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged,
+                $"Expected Cached or Unchanged on method-body edit, but got {stepOutput.Reason}."));
+    }
+
+    [Fact]
+    public void IncrementalGenerator_NoHarmonyPatchAttributes_EmitsNothingAndExitsCleanly()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              namespace Mod
+                              {
+                                  public class PlainService
+                                  {
+                                      public int Compute(int x) => x * 2;
+                                  }
+                              }
+                              """;
+
+        var compilation = AnalyzerTestHelper.CreateCompilation(source);
+        var driverOptions = new GeneratorDriverOptions(
+            IncrementalGeneratorOutputKind.None,
+            true);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new PatchAllSourceGenerator().AsSourceGenerator()],
+            driverOptions: driverOptions);
+
+        driver = driver.RunGenerators(compilation);
+        var runResult = driver.GetRunResult();
+        var genResult = runResult.Results.Single();
+
+        Assert.Empty(genResult.Diagnostics);
+        Assert.Empty(genResult.GeneratedSources);
+        Assert.Empty(runResult.GeneratedTrees);
+    }
+
+    [Fact]
+    public void Generator_SkipsOpenGenericPatchClass_Cleanly()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              namespace Mod
+                              {
+                                  public class Target
+                                  {
+                                      public void Run() { }
+                                  }
+
+                                  [HarmonyPatch(typeof(Target), nameof(Target.Run))]
+                                  public static class GenericPatch<T>
+                                  {
+                                      private static void Prefix() { }
+                                  }
+                              }
+                              """;
+
+        var (generated, genDiags, outDiags) = AnalyzerTestHelper.RunSourceGenerator(source);
+        Assert.Null(generated);
+        Assert.Empty(genDiags);
+        Assert.Empty(outDiags);
     }
 }

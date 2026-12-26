@@ -27,9 +27,10 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
                 compilation.GetTypeByMetadataName(HarmonySymbols.HarmonyPatchCategoryAttribute) != null));
 
         var patchClasses = context.SyntaxProvider.ForAttributeWithMetadataName(
-            HarmonySymbols.HarmonyPatchAttribute,
-            static (node, _) => node is ClassDeclarationSyntax,
-            ExtractPatchClassModel);
+                HarmonySymbols.HarmonyPatchAttribute,
+                static (node, _) => node is ClassDeclarationSyntax,
+                ExtractPatchClassModel)
+            .Where(static m => m is not null);
 
         var combined =
             compilationContext.Combine(patchClasses.Collect());
@@ -44,10 +45,8 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
         if (context.TargetSymbol is not INamedTypeSymbol typeSymbol)
             return null;
 
-        if (typeSymbol.TypeKind != TypeKind.Class || typeSymbol.IsGenericType || typeSymbol.IsAbstract)
-            // Abstract or open-generic patch classes aren't patched directly by Harmony; skip safely.
-            if (typeSymbol.IsGenericType)
-                return null;
+        if (typeSymbol.TypeKind != TypeKind.Class || typeSymbol.IsGenericType)
+            return null;
 
         var compilation = context.SemanticModel.Compilation;
         if (compilation.GetTypeByMetadataName(HarmonySymbols.HarmonyType) == null)

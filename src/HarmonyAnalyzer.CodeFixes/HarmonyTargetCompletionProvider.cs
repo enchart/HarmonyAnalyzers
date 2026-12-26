@@ -24,6 +24,7 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
     private const string PropDeclaringType = "DeclaringType";
     private const string PropOverloadCount = "OverloadCount";
     private const string PropAccessors = "Accessors";
+    private const string PropRequiresMethodType = "RequiresMethodType";
 
     public override bool ShouldTriggerCompletion(
         SourceText text,
@@ -82,45 +83,61 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
         if (spec.DeclaringType is not INamedTypeSymbol targetType || targetType.TypeKind == TypeKind.Error)
             return;
 
-        ImmutableArray<TargetMemberCandidate> candidates;
-        switch (spec.MethodType)
+        var includeMethods = false;
+        var includeProperties = false;
+
+        if (!spec.MethodTypeSpecified)
         {
-            case HarmonyMethodType.Constructor:
-            case HarmonyMethodType.StaticConstructor:
-                return;
-
-            case HarmonyMethodType.Getter:
-                candidates =
-                    HarmonyPatchResolver.EnumerateTargetProperties(targetType, semanticModel.Compilation,
-                        cancellationToken);
-                break;
-
-            case HarmonyMethodType.Setter:
-                candidates =
-                    HarmonyPatchResolver.EnumerateTargetProperties(targetType, semanticModel.Compilation,
-                        cancellationToken);
-                break;
-
-            default:
-                candidates =
-                    HarmonyPatchResolver.EnumerateTargetMethods(targetType, semanticModel.Compilation,
-                        cancellationToken);
-                break;
+            includeMethods = true;
+            includeProperties = true;
         }
+        else
+            switch (spec.MethodType)
+            {
+                case HarmonyMethodType.Constructor:
+                case HarmonyMethodType.StaticConstructor:
+                    return;
+
+                case HarmonyMethodType.Getter:
+                case HarmonyMethodType.Setter:
+                    includeProperties = true;
+                    break;
+
+                default:
+                    includeMethods = true;
+                    break;
+            }
 
         context.CompletionListSpan = TextSpan.FromBounds(contentStart, contentEnd);
 
-        foreach (var candidate in candidates)
+        if (includeMethods)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            var methods =
+                HarmonyPatchResolver.EnumerateTargetMethods(targetType, semanticModel.Compilation, cancellationToken);
+            foreach (var candidate in methods)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                context.AddItem(CreateCompletionItem(candidate, false));
+            }
+        }
 
-            if (spec.MethodType == HarmonyMethodType.Getter && !candidate.HasGetter)
-                continue;
+        if (includeProperties)
+        {
+            var properties =
+                HarmonyPatchResolver.EnumerateTargetProperties(targetType, semanticModel.Compilation,
+                    cancellationToken);
+            foreach (var candidate in properties)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
 
-            if (spec.MethodType == HarmonyMethodType.Setter && !candidate.HasSetter)
-                continue;
+                if (spec.MethodTypeSpecified && spec.MethodType == HarmonyMethodType.Getter && !candidate.HasGetter)
+                    continue;
 
-            context.AddItem(CreateCompletionItem(candidate));
+                if (spec.MethodTypeSpecified && spec.MethodType == HarmonyMethodType.Setter && !candidate.HasSetter)
+                    continue;
+
+                context.AddItem(CreateCompletionItem(candidate, !spec.MethodTypeSpecified));
+            }
         }
     }
 
@@ -142,7 +159,21 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
         {
             props.TryGetValue(PropAccessors, out var accessors);
             var accessorPart = string.IsNullOrEmpty(accessors) ? string.Empty : " { " + accessors + " }";
-            text = $"{prefix}property{accessorPart} on {declaringType}";
+            var methodTypeSuffix = string.Empty;
+            if (props.TryGetValue(PropRequiresMethodType, out var requiresFlag) &&
+                string.Equals(requiresFlag, "true", StringComparison.Ordinal))
+            {
+                var requiredHint = accessors switch
+                {
+                    "get; set;" => "MethodType.Getter or MethodType.Setter",
+                    "get;" => "MethodType.Getter",
+                    "set;" => "MethodType.Setter",
+                    _ => "MethodType.Getter or MethodType.Setter"
+                };
+                methodTypeSuffix = $" - requires {requiredHint}";
+            }
+
+            text = $"{prefix}property{accessorPart} on {declaringType}{methodTypeSuffix}";
         }
         else
         {
@@ -330,7 +361,7 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
         }
     }
 
-    private static CompletionItem CreateCompletionItem(TargetMemberCandidate candidate)
+    private static CompletionItem CreateCompletionItem(TargetMemberCandidate candidate, bool requiresMethodTypeHint)
     {
         var kindTag = candidate.Kind == TargetMemberKind.Property
             ? WellKnownTags.Property
@@ -338,8 +369,9 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
         var accessibilityTag = GetAccessibilityTag(candidate.Accessibility);
         var tags = ImmutableArray.Create(kindTag, accessibilityTag);
 
-        var sortPrefix = candidate.IsDeclaredOnTargetType ? "0_" : "1_";
-        var sortText = sortPrefix + candidate.Name;
+        var kindPrefix = candidate.Kind == TargetMemberKind.Property ? "1_" : "0_";
+        var hierarchyPrefix = candidate.IsDeclaredOnTargetType ? "0_" : "1_";
+        var sortText = kindPrefix + hierarchyPrefix + candidate.Name;
 
         var properties = ImmutableDictionary.CreateBuilder<string, string>();
         properties.Add(PropKind, candidate.Kind == TargetMemberKind.Property ? "property" : "method");
@@ -356,6 +388,8 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
                 _ => string.Empty
             };
             properties.Add(PropAccessors, accessors);
+            if (requiresMethodTypeHint)
+                properties.Add(PropRequiresMethodType, "true");
         }
         else
             properties.Add(PropOverloadCount, candidate.OverloadCount.ToString(CultureInfo.InvariantCulture));

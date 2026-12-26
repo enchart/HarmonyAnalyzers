@@ -551,9 +551,7 @@ internal static class HarmonyPatchResolver
                 {
                     var arg = attr.ConstructorArguments[i];
                     var param = ctor.Parameters[i];
-                    var argSyntax = argSyntaxes != null && i < argSyntaxes.Value.Count
-                        ? argSyntaxes.Value[i]
-                        : null;
+                    var argSyntax = FindConstructorArgumentSyntax(argSyntaxes, i, param.Name);
 
                     if (arg.Kind == TypedConstantKind.Error)
                     {
@@ -706,6 +704,29 @@ internal static class HarmonyPatchResolver
                 // Keep MethodNameArgumentSyntax null if not specified
             }
         }
+    }
+
+    private static AttributeArgumentSyntax? FindConstructorArgumentSyntax(
+        SeparatedSyntaxList<AttributeArgumentSyntax>? argSyntaxes,
+        int parameterIndex,
+        string parameterName)
+    {
+        if (argSyntaxes == null)
+            return null;
+
+        foreach (var arg in argSyntaxes.Value)
+            if (arg.NameColon != null &&
+                string.Equals(arg.NameColon.Name.Identifier.ValueText, parameterName, StringComparison.Ordinal))
+                return arg;
+
+        if (parameterIndex < argSyntaxes.Value.Count)
+        {
+            var positional = argSyntaxes.Value[parameterIndex];
+            if (positional.NameColon == null && positional.NameEquals == null)
+                return positional;
+        }
+
+        return null;
     }
 
     private static AttributeArgumentSyntax? FindNamedArgumentSyntax(AttributeSyntax? attrSyntax, string name)

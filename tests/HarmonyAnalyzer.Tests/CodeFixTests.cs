@@ -293,4 +293,50 @@ public class CodeFixTests
         Assert.Contains("[HarmonyPatch(typeof(Target), \"NormalMethod\")]", updated);
         Assert.DoesNotContain("MethodType.Getter", updated);
     }
+
+    [Fact]
+    public async Task HARM010_WriteOnlyProperty_OffersOnlySetter_AndNamedArgumentsPreserveStyle()
+    {
+        const string writeOnlySource = """
+                                       using HarmonyLib;
+
+                                       public class Target
+                                       {
+                                           private int _x;
+                                           public int WriteOnly { set => _x = value; }
+                                       }
+
+                                       [HarmonyPatch(typeof(Target), methodName: "WriteOnly")]
+                                       public static class WriteOnlyPatch
+                                       {
+                                           static void Prefix(int value) { }
+                                       }
+                                       """;
+
+        var provider = new FixMethodTypeCodeFixProvider();
+        var (actions, _) = await AnalyzerTestHelper.GetCodeActionsAsync(writeOnlySource, "HARM010", provider);
+        var single = Assert.Single(actions);
+        Assert.Equal("Add 'MethodType.Setter'", single.Title);
+
+        var updated = await AnalyzerTestHelper.ApplyCodeFixAsync(writeOnlySource, "HARM010", provider);
+        Assert.Contains("methodName: \"WriteOnly\", methodType: MethodType.Setter", updated);
+
+        const string removeFirstArgSource = """
+                                            using HarmonyLib;
+
+                                            public class Target
+                                            {
+                                                public void Run() { }
+                                            }
+
+                                            [HarmonyPatch(methodType: MethodType.Setter, declaringType: typeof(Target), methodName: "Run")]
+                                            public static class RemoveFirstPatch
+                                            {
+                                                static void Prefix() { }
+                                            }
+                                            """;
+
+        var removed = await AnalyzerTestHelper.ApplyCodeFixAsync(removeFirstArgSource, "HARM010", provider);
+        Assert.Contains("[HarmonyPatch(declaringType: typeof(Target), methodName: \"Run\")]", removed);
+    }
 }

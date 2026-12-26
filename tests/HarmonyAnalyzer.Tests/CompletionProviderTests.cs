@@ -106,6 +106,8 @@ public class CompletionProviderTests
         Assert.Contains("InternalWork", names);
         Assert.Contains("InheritedPublic", names);
         Assert.Contains("InheritedPrivate", names);
+        // Untyped [HarmonyPatch] also includes properties (with Property tag and MethodType hint), sorted after methods.
+        Assert.Contains("Value", names);
 
         // Excludes constructors, property/event accessors, compiler-generated local functions, and System.Object methods.
         Assert.DoesNotContain(".ctor", names);
@@ -118,10 +120,15 @@ public class CompletionProviderTests
         Assert.DoesNotContain("GetHashCode", names);
         Assert.DoesNotContain(names, n => n.Contains('<') || n.Contains('>'));
 
-        // Direct members sort ahead of inherited base-class members.
+        // Direct members sort ahead of inherited base-class members, and methods sort ahead of properties.
         var directItem = items.Single(i => i.DisplayText == "PublicWork");
         var inheritedItem = items.Single(i => i.DisplayText == "InheritedPublic");
+        var propertyItem = items.Single(i => i.DisplayText == "Value");
         Assert.True(string.CompareOrdinal(directItem.SortText, inheritedItem.SortText) < 0);
+        Assert.True(string.CompareOrdinal(inheritedItem.SortText, propertyItem.SortText) < 0);
+        Assert.Contains(WellKnownTags.Property, propertyItem.Tags);
+        Assert.Contains(WellKnownTags.Public, propertyItem.Tags);
+        Assert.Contains("requires MethodType.Getter or MethodType.Setter", descriptions["Value"]);
 
         // Proper tags and descriptions.
         var privateItem = items.Single(i => i.DisplayText == "PrivateWork");
@@ -157,6 +164,10 @@ public class CompletionProviderTests
         Assert.Contains("InternalLayout", methodNames);
         Assert.Contains("Rebuild", methodNames);
         Assert.Contains("BaseSecretMethod", methodNames);
+        // Untyped [HarmonyPatch] also includes private properties from external unpublicized PE assemblies.
+        Assert.Contains("FontSize", methodNames);
+        Assert.Contains("ReadOnlySecret", methodNames);
+        Assert.Contains("WriteOnlySecret", methodNames);
         Assert.DoesNotContain(".ctor", methodNames);
         Assert.DoesNotContain("get_FontSize", methodNames);
         Assert.DoesNotContain("set_FontSize", methodNames);
@@ -168,9 +179,16 @@ public class CompletionProviderTests
         Assert.Contains(WellKnownTags.Private, delayed.Tags);
         Assert.Contains("private method on TextMeshProUGUI (2 overloads)", methodDescriptions["DelayedGraphicRebuild"]);
 
-        // Direct member sorts ahead of inherited base member.
+        // Direct member sorts ahead of inherited base member, and methods sort ahead of properties.
         var baseMethod = methodItems.Single(i => i.DisplayText == "BaseSecretMethod");
+        var untypedFontSize = methodItems.Single(i => i.DisplayText == "FontSize");
         Assert.True(string.CompareOrdinal(delayed.SortText, baseMethod.SortText) < 0);
+        Assert.True(string.CompareOrdinal(baseMethod.SortText, untypedFontSize.SortText) < 0);
+        Assert.Contains(WellKnownTags.Property, untypedFontSize.Tags);
+        Assert.Contains(WellKnownTags.Private, untypedFontSize.Tags);
+        Assert.Contains("requires MethodType.Getter or MethodType.Setter", methodDescriptions["FontSize"]);
+        Assert.Contains("requires MethodType.Getter", methodDescriptions["ReadOnlySecret"]);
+        Assert.Contains("requires MethodType.Setter", methodDescriptions["WriteOnlySecret"]);
 
         // Overridden method Rebuild should not be double-counted across TextMeshProUGUI and BaseGraphic.
         Assert.DoesNotContain("overloads", methodDescriptions["Rebuild"]);
@@ -447,10 +465,10 @@ public class CompletionProviderTests
 
             Assert.NotEmpty(items1);
             Assert.Equal(
-                items1.Select(i =>
-                    (i.DisplayText, i.SortText, i.Properties["DeclaringType"], i.Properties["OverloadCount"])),
-                items2.Select(i =>
-                    (i.DisplayText, i.SortText, i.Properties["DeclaringType"], i.Properties["OverloadCount"])));
+                items1.Select(i => (i.DisplayText, i.SortText, i.Properties["Kind"], i.Properties["DeclaringType"],
+                    i.Properties.GetValueOrDefault("OverloadCount"), i.Properties.GetValueOrDefault("Accessors"))),
+                items2.Select(i => (i.DisplayText, i.SortText, i.Properties["Kind"], i.Properties["DeclaringType"],
+                    i.Properties.GetValueOrDefault("OverloadCount"), i.Properties.GetValueOrDefault("Accessors"))));
             Assert.Equal(ctx1.CompletionListSpan, ctx2.CompletionListSpan);
         }
     }
@@ -467,6 +485,128 @@ public class CompletionProviderTests
         Assert.True(provider.ShouldTriggerCompletion(text, 0, CompletionTrigger.CreateInsertionTrigger('_'), null!));
         Assert.False(provider.ShouldTriggerCompletion(text, 0, CompletionTrigger.CreateInsertionTrigger(' '), null!));
         Assert.False(provider.ShouldTriggerCompletion(text, 0, CompletionTrigger.CreateDeletionTrigger('A'), null!));
+    }
+
+    [Fact]
+    public async Task ExplicitMethodTypeNormal_ExcludesProperties()
+    {
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(ExternalWidgetSource, "ExternalUINormal");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalUI;
+
+                              [HarmonyPatch(typeof(TextMeshProUGUI), "$$", MethodType.Normal)]
+                              public static class ExplicitNormalPatch
+                              {
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var (items, _) = await GetCompletionsWithDescriptionsAsync(source, [extRef]);
+        var names = items.Select(i => i.DisplayText).ToList();
+
+        Assert.Contains("DelayedGraphicRebuild", names);
+        Assert.Contains("BaseSecretMethod", names);
+        Assert.DoesNotContain("FontSize", names);
+        Assert.DoesNotContain("ReadOnlySecret", names);
+        Assert.DoesNotContain("WriteOnlySecret", names);
+    }
+
+    [Fact]
+    public async Task UntypedCompletion_SortsDirectBeforeInherited_WithinBothMethodsAndProperties()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class BaseTarget
+                              {
+                                  public void ABaseMethod() { }
+                                  public int ABaseProp { get; set; }
+                              }
+
+                              public class DerivedTarget : BaseTarget
+                              {
+                                  public void ZDerivedMethod() { }
+                                  public int ZDerivedProp { get; set; }
+                              }
+
+                              [HarmonyPatch(typeof(DerivedTarget), "$$")]
+                              public static class HierarchyPatch
+                              {
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var (items, _) = await GetCompletionsWithDescriptionsAsync(source);
+        var sorted = items.OrderBy(i => i.SortText, StringComparer.Ordinal).Select(i => i.DisplayText).ToList();
+
+        var idxDerivedMethod = sorted.IndexOf("ZDerivedMethod");
+        var idxBaseMethod = sorted.IndexOf("ABaseMethod");
+        var idxDerivedProp = sorted.IndexOf("ZDerivedProp");
+        var idxBaseProp = sorted.IndexOf("ABaseProp");
+
+        Assert.True(idxDerivedMethod >= 0 && idxBaseMethod > idxDerivedMethod);
+        Assert.True(idxDerivedProp > idxBaseMethod);
+        Assert.True(idxBaseProp > idxDerivedProp);
+    }
+
+    [Fact]
+    public async Task StaticConstructor_TypeNameArg_VerbatimString_AndInheritedClassMethodType()
+    {
+        const string cctorSource = """
+                                   using HarmonyLib;
+
+                                   public class Target
+                                   {
+                                       static Target() { }
+                                       public void Run() { }
+                                   }
+
+                                   [HarmonyPatch(typeof(Target), "$$", MethodType.StaticConstructor)]
+                                   public static class CctorPatch
+                                   {
+                                       static void Prefix() { }
+                                   }
+                                   """;
+
+        var (cctorItems, _) = await GetCompletionsWithDescriptionsAsync(cctorSource);
+        Assert.Empty(cctorItems);
+
+        const string typeNameArgSource = """
+                                         using HarmonyLib;
+
+                                         [HarmonyPatch("$$", "Run")]
+                                         public static class TypeNameArgPatch
+                                         {
+                                             static void Prefix() { }
+                                         }
+                                         """;
+
+        var (typeNameItems, _) = await GetCompletionsWithDescriptionsAsync(typeNameArgSource);
+        Assert.Empty(typeNameItems);
+
+        const string verbatimAndInheritedMethodTypeSource = """
+                                                            using HarmonyLib;
+
+                                                            public class Target
+                                                            {
+                                                                public void Run() { }
+                                                                public int Score { get; set; }
+                                                            }
+
+                                                            [HarmonyPatch(typeof(Target), MethodType.Getter)]
+                                                            public static class InheritedGetterPatch
+                                                            {
+                                                                [HarmonyPatch(@"$$")]
+                                                                static void Postfix() { }
+                                                            }
+                                                            """;
+
+        var (inheritedItems, _) = await GetCompletionsWithDescriptionsAsync(verbatimAndInheritedMethodTypeSource);
+        var inheritedNames = inheritedItems.Select(i => i.DisplayText).ToList();
+        Assert.Contains("Score", inheritedNames);
+        Assert.DoesNotContain("Run", inheritedNames);
     }
 
     private static async Task<(ImmutableArray<CompletionItem> Items, Dictionary<string, string> Descriptions)>

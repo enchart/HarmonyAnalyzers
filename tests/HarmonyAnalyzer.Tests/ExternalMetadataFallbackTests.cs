@@ -549,4 +549,76 @@ public class ExternalMetadataFallbackTests
         Assert.Equal(new[] { "Add 'MethodType.Getter'", "Add 'MethodType.Setter'" },
             actions.Select(a => a.Title).ToArray());
     }
+
+    [Fact]
+    public async Task ExternalPrivateStaticCtor_Indexer_AndComplexSignatures_ResolveCleanly()
+    {
+        const string advancedSource = """
+                                      using System.Collections.Generic;
+
+                                      namespace AdvancedLib
+                                      {
+                                          public class AdvancedWidget
+                                          {
+                                              private static readonly int DefaultSeed;
+                                              private readonly int[] _items = new int[4];
+
+                                              static AdvancedWidget()
+                                              {
+                                                  DefaultSeed = 7;
+                                              }
+
+                                              private int this[int index]
+                                              {
+                                                  get => _items[index];
+                                                  set => _items[index] = value;
+                                              }
+
+                                              private bool TryProcess(in int input, out int output, List<string> tags, int[] buffer)
+                                              {
+                                                  output = input + DefaultSeed + tags.Count + buffer.Length;
+                                                  return true;
+                                              }
+                                          }
+                                      }
+                                      """;
+
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(advancedSource, "AdvancedLib");
+
+        const string source = """
+                              using System.Collections.Generic;
+                              using HarmonyLib;
+                              using AdvancedLib;
+
+                              [HarmonyPatch(typeof(AdvancedWidget), MethodType.StaticConstructor)]
+                              public static class CctorPatch
+                              {
+                                  static void Postfix() { }
+                              }
+
+                              [HarmonyPatch(typeof(AdvancedWidget), "", MethodType.Getter, new[] { typeof(int) })]
+                              public static class IndexerGetPatch
+                              {
+                                  static void Postfix(AdvancedWidget __instance, int index, ref int __result) { }
+                              }
+
+                              [HarmonyPatch(typeof(AdvancedWidget), "", MethodType.Setter, new[] { typeof(int) })]
+                              public static class IndexerSetPatch
+                              {
+                                  static void Prefix(AdvancedWidget __instance, int index, int value) { }
+                              }
+
+                              [HarmonyPatch(typeof(AdvancedWidget), "TryProcess", new[] { typeof(int), typeof(int), typeof(List<string>), typeof(int[]) }, new[] { ArgumentType.Ref, ArgumentType.Out, ArgumentType.Normal, ArgumentType.Normal })]
+                              public static class ComplexSigPatch
+                              {
+                                  static void Postfix(AdvancedWidget __instance, in int input, out int output, List<string> tags, int[] buffer, ref bool __result)
+                                  {
+                                      output = input;
+                                  }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, additionalReferences: [extRef]);
+        Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+    }
 }

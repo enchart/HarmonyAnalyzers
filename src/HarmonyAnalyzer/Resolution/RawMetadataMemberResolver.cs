@@ -17,6 +17,9 @@ internal static class RawMetadataMemberResolver
 
     private static readonly ConditionalWeakTable<Compilation, CompilationMetadataCache> Cache = new();
 
+    private static readonly ConditionalWeakTable<ModuleMetadata, Dictionary<string, TypeDefinitionHandle>>
+        RootTypesByModule = new();
+
     public static bool ShouldUseFallback(ITypeSymbol searchType, Compilation compilation)
     {
         if (compilation.Options.MetadataImportOptions == MetadataImportOptions.All)
@@ -602,16 +605,14 @@ internal static class RawMetadataMemberResolver
             return false;
         }
 
-        var cache = Cache.GetValue(compilation, static _ => new CompilationMetadataCache());
-
         if (metadata is AssemblyMetadata assemblyMetadata)
         {
             foreach (var module in assemblyMetadata.GetModules())
-                if (FindTypeDefinition(declaringType, module, cache, out reader, out typeHandle))
+                if (FindTypeDefinition(declaringType, module, out reader, out typeHandle))
                     return true;
         }
         else if (metadata is ModuleMetadata moduleMetadata)
-            return FindTypeDefinition(declaringType, moduleMetadata, cache, out reader, out typeHandle);
+            return FindTypeDefinition(declaringType, moduleMetadata, out reader, out typeHandle);
 
         return false;
     }
@@ -619,7 +620,6 @@ internal static class RawMetadataMemberResolver
     private static bool FindTypeDefinition(
         INamedTypeSymbol curType,
         ModuleMetadata module,
-        CompilationMetadataCache cache,
         out MetadataReader reader,
         out TypeDefinitionHandle handle)
     {
@@ -643,7 +643,7 @@ internal static class RawMetadataMemberResolver
             ? root.MetadataName
             : rootNs + "." + root.MetadataName;
 
-        var rootMap = cache.GetOrBuildRootTypeMap(module.Id, reader);
+        var rootMap = GetOrBuildRootTypeMap(module, reader);
         if (!rootMap.TryGetValue(rootFullName, out var currentHandle))
             return false;
 
@@ -867,6 +867,34 @@ internal static class RawMetadataMemberResolver
         return false;
     }
 
+    private static Dictionary<string, TypeDefinitionHandle> GetOrBuildRootTypeMap(ModuleMetadata module,
+        MetadataReader reader)
+    {
+        if (RootTypesByModule.TryGetValue(module, out var existing))
+            return existing;
+
+        return RootTypesByModule.GetValue(module, _ => BuildRootTypeMap(reader));
+    }
+
+    private static Dictionary<string, TypeDefinitionHandle> BuildRootTypeMap(MetadataReader reader)
+    {
+        var map = new Dictionary<string, TypeDefinitionHandle>(StringComparer.Ordinal);
+        foreach (var handle in reader.TypeDefinitions)
+        {
+            var def = reader.GetTypeDefinition(handle);
+            if (def.IsNested)
+                continue;
+
+            var ns = reader.GetString(def.Namespace);
+            var name = reader.GetString(def.Name);
+            var fullName = ns.Length == 0 ? name : ns + "." + name;
+            if (!map.ContainsKey(fullName))
+                map.Add(fullName, handle);
+        }
+
+        return map;
+    }
+
     public readonly struct RawMethodInfo(string name, Accessibility accessibility, bool isOverride, bool isVirtual)
     {
         public string Name { get; } = name;
@@ -885,20 +913,11 @@ internal static class RawMetadataMemberResolver
 
     private sealed class CompilationMetadataCache
     {
-        private readonly ConcurrentDictionary<MetadataId, Dictionary<string, TypeDefinitionHandle>> _rootTypesByModule =
-            new();
-
         private readonly ConcurrentDictionary<string, ImmutableArray<TargetMemberCandidate>> _targetMethods =
             new(StringComparer.Ordinal);
 
         private readonly ConcurrentDictionary<string, ImmutableArray<TargetMemberCandidate>> _targetProperties =
             new(StringComparer.Ordinal);
-
-        public Dictionary<string, TypeDefinitionHandle> GetOrBuildRootTypeMap(MetadataId moduleId,
-            MetadataReader reader)
-        {
-            return _rootTypesByModule.GetOrAdd(moduleId, _ => BuildRootTypeMap(reader));
-        }
 
         public bool TryGetTargetMethods(string typeKey, out ImmutableArray<TargetMemberCandidate> methods)
         {
@@ -918,25 +937,6 @@ internal static class RawMetadataMemberResolver
         public void CacheTargetProperties(string typeKey, ImmutableArray<TargetMemberCandidate> properties)
         {
             _targetProperties.TryAdd(typeKey, properties);
-        }
-
-        private static Dictionary<string, TypeDefinitionHandle> BuildRootTypeMap(MetadataReader reader)
-        {
-            var map = new Dictionary<string, TypeDefinitionHandle>(StringComparer.Ordinal);
-            foreach (var handle in reader.TypeDefinitions)
-            {
-                var def = reader.GetTypeDefinition(handle);
-                if (def.IsNested)
-                    continue;
-
-                var ns = reader.GetString(def.Namespace);
-                var name = reader.GetString(def.Name);
-                var fullName = ns.Length == 0 ? name : ns + "." + name;
-                if (!map.ContainsKey(fullName))
-                    map.Add(fullName, handle);
-            }
-
-            return map;
         }
     }
 

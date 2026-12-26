@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.CodeAnalysis;
 
 namespace HarmonyAnalyzer;
@@ -105,6 +104,23 @@ internal static class HarmonySymbols
         if (attrClass == null || attrClass.TypeKind == TypeKind.Error)
             return false;
 
+        // Fast zero-allocation path for top-level HarmonyLib.<Name> attributes.
+        if (attrClass.ContainingType == null &&
+            fullMetadataName.StartsWith(Namespace + ".", StringComparison.Ordinal))
+        {
+            var ns = attrClass.ContainingNamespace;
+            if (ns == null ||
+                ns.IsGlobalNamespace ||
+                !string.Equals(ns.Name, Namespace, StringComparison.Ordinal) ||
+                ns.ContainingNamespace is not { IsGlobalNamespace: true })
+                return false;
+
+            var suffixLength = fullMetadataName.Length - (Namespace.Length + 1);
+            return attrClass.MetadataName.Length == suffixLength &&
+                   string.CompareOrdinal(attrClass.MetadataName, 0, fullMetadataName, Namespace.Length + 1,
+                       suffixLength) == 0;
+        }
+
         return string.Equals(GetFullMetadataName(attrClass), fullMetadataName, StringComparison.Ordinal);
     }
 
@@ -114,8 +130,11 @@ internal static class HarmonySymbols
         if (attrClass == null || attrClass.TypeKind == TypeKind.Error)
             return false;
 
-        var ns = attrClass.ContainingNamespace?.ToDisplayString();
-        if (!string.Equals(ns, Namespace, StringComparison.Ordinal))
+        var ns = attrClass.ContainingNamespace;
+        if (ns == null ||
+            ns.IsGlobalNamespace ||
+            !string.Equals(ns.Name, Namespace, StringComparison.Ordinal) ||
+            ns.ContainingNamespace is not { IsGlobalNamespace: true })
             return false;
 
         var fullName = GetFullMetadataName(attrClass);
@@ -124,12 +143,20 @@ internal static class HarmonySymbols
 
     public static bool HasAttribute(ISymbol symbol, string fullMetadataName)
     {
-        return Enumerable.Any(symbol.GetAttributes(), attr => IsHarmonyAttribute(attr, fullMetadataName));
+        foreach (var attr in symbol.GetAttributes())
+            if (IsHarmonyAttribute(attr, fullMetadataName))
+                return true;
+
+        return false;
     }
 
     public static bool HasUnknownHarmonyAttribute(ISymbol symbol)
     {
-        return Enumerable.Any(symbol.GetAttributes(), IsUnknownHarmonyAttribute);
+        foreach (var attr in symbol.GetAttributes())
+            if (IsUnknownHarmonyAttribute(attr))
+                return true;
+
+        return false;
     }
 
     public static bool CompilationHasAnyHarmonyPatchAttribute(Compilation compilation)
