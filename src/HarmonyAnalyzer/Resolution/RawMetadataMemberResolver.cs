@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
@@ -22,14 +23,8 @@ internal static class RawMetadataMemberResolver
 
     public static bool ShouldUseFallback(ITypeSymbol searchType, Compilation compilation)
     {
-        if (compilation.Options.MetadataImportOptions == MetadataImportOptions.All)
-            return false;
-
-        foreach (var current in HarmonyPatchResolver.EnumerateTypeHierarchy(searchType))
-            if (IsExternalAssemblyType(current, compilation))
-                return true;
-
-        return false;
+        return compilation.Options.MetadataImportOptions != MetadataImportOptions.All && HarmonyPatchResolver
+            .EnumerateTypeHierarchy(searchType).Any(current => IsExternalAssemblyType(current, compilation));
     }
 
     public static bool IsExternalAssemblyType(ITypeSymbol type, Compilation compilation)
@@ -96,10 +91,8 @@ internal static class RawMetadataMemberResolver
     {
         var results = new List<ResolvedTargetMethod>();
         if (string.Equals(methodName, ".ctor", StringComparison.Ordinal) ||
-            string.Equals(methodName, ".cctor", StringComparison.Ordinal))
-            return results;
-
-        if (!TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
+            string.Equals(methodName, ".cctor", StringComparison.Ordinal) ||
+            !TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
             return results;
 
         var typeDef = reader.GetTypeDefinition(typeHandle);
@@ -315,7 +308,7 @@ internal static class RawMetadataMemberResolver
         out List<RawMethodInfo> methods,
         CancellationToken cancellationToken = default)
     {
-        methods = new List<RawMethodInfo>();
+        methods = [];
         if (!TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
             return false;
 
@@ -347,7 +340,7 @@ internal static class RawMetadataMemberResolver
         out List<RawPropertyInfo> properties,
         CancellationToken cancellationToken = default)
     {
-        properties = new List<RawPropertyInfo>();
+        properties = [];
         if (!TryLocateTypeDefinition(declaringType, compilation, out var reader, out var typeHandle))
             return false;
 
@@ -560,8 +553,7 @@ internal static class RawMetadataMemberResolver
                 declaringType,
                 fieldName,
                 decoded.Symbol,
-                isStatic,
-                null);
+                isStatic);
         }
 
         return null;
@@ -573,7 +565,7 @@ internal static class RawMetadataMemberResolver
         out MetadataReader reader,
         out TypeDefinitionHandle typeHandle)
     {
-        reader = default!;
+        reader = null!;
         typeHandle = default;
 
         if (!IsExternalAssemblyType(declaringType, compilation))
@@ -679,7 +671,7 @@ internal static class RawMetadataMemberResolver
 
         var parts = new List<string>();
         var current = ns;
-        while (current != null && !current.IsGlobalNamespace)
+        while (current is { IsGlobalNamespace: false })
         {
             parts.Add(current.Name);
             current = current.ContainingNamespace;
@@ -775,7 +767,7 @@ internal static class RawMetadataMemberResolver
             var attrs = paramAttrs[i];
             var refKind = DetermineRefKind(decodedParam, attrs, paramIsReadOnly[i]);
             paramsBuilder.Add(new ResolvedTargetParameter(
-                paramNames[i] ?? string.Empty,
+                paramNames[i],
                 decodedParam.Symbol,
                 refKind));
         }
@@ -870,10 +862,9 @@ internal static class RawMetadataMemberResolver
     private static Dictionary<string, TypeDefinitionHandle> GetOrBuildRootTypeMap(ModuleMetadata module,
         MetadataReader reader)
     {
-        if (RootTypesByModule.TryGetValue(module, out var existing))
-            return existing;
-
-        return RootTypesByModule.GetValue(module, _ => BuildRootTypeMap(reader));
+        return RootTypesByModule.TryGetValue(module, out var existing)
+            ? existing
+            : RootTypesByModule.GetValue(module, _ => BuildRootTypeMap(reader));
     }
 
     private static Dictionary<string, TypeDefinitionHandle> BuildRootTypeMap(MetadataReader reader)

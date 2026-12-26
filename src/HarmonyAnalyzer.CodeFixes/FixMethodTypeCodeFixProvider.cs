@@ -35,7 +35,7 @@ public sealed class FixMethodTypeCodeFixProvider : CodeFixProvider
             return;
 
         var diagnostic = context.Diagnostics[0];
-        var attrArg = root.FindNode(diagnostic.Location.SourceSpan)?.FirstAncestorOrSelf<AttributeArgumentSyntax>()
+        var attrArg = root.FindNode(diagnostic.Location.SourceSpan).FirstAncestorOrSelf<AttributeArgumentSyntax>()
                       ?? root.FindToken(diagnostic.Location.SourceSpan.Start).Parent
                           ?.FirstAncestorOrSelf<AttributeArgumentSyntax>();
 
@@ -93,11 +93,9 @@ public sealed class FixMethodTypeCodeFixProvider : CodeFixProvider
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
         var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root == null || semanticModel == null)
-            return document;
-
-        if (root.FindNode(methodNameArgSpan)?.FirstAncestorOrSelf<AttributeArgumentSyntax>() is not
-            { Parent: AttributeArgumentListSyntax argList } methodNameArg)
+        if (root == null || semanticModel == null ||
+            root.FindNode(methodNameArgSpan).FirstAncestorOrSelf<AttributeArgumentSyntax>() is not
+                { Parent: AttributeArgumentListSyntax argList } methodNameArg)
             return document;
 
         var existingMethodTypeArg = FindMethodTypeArgument(argList, semanticModel, cancellationToken);
@@ -151,7 +149,7 @@ public sealed class FixMethodTypeCodeFixProvider : CodeFixProvider
         CancellationToken cancellationToken)
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root?.FindNode(methodTypeArgSpan)?.FirstAncestorOrSelf<AttributeArgumentSyntax>() is not
+        if (root?.FindNode(methodTypeArgSpan).FirstAncestorOrSelf<AttributeArgumentSyntax>() is not
             { Parent: AttributeArgumentListSyntax argList } methodTypeArg)
             return document;
 
@@ -178,21 +176,14 @@ public sealed class FixMethodTypeCodeFixProvider : CodeFixProvider
         CancellationToken cancellationToken)
     {
         foreach (var arg in argList.Arguments)
-        {
-            if (arg.NameColon != null &&
-                string.Equals(arg.NameColon.Name.Identifier.ValueText, "methodType", StringComparison.Ordinal))
+            if ((arg.NameColon != null &&
+                 string.Equals(arg.NameColon.Name.Identifier.ValueText, "methodType", StringComparison.Ordinal)) ||
+                (arg.NameEquals != null &&
+                 string.Equals(arg.NameEquals.Name.Identifier.ValueText, "methodType", StringComparison.Ordinal)) ||
+                (semanticModel.GetTypeInfo(arg.Expression, cancellationToken).Type is INamedTypeSymbol type &&
+                 string.Equals(HarmonySymbols.GetFullMetadataName(type), HarmonySymbols.MethodTypeEnum,
+                     StringComparison.Ordinal)))
                 return arg;
-
-            if (arg.NameEquals != null &&
-                string.Equals(arg.NameEquals.Name.Identifier.ValueText, "methodType", StringComparison.Ordinal))
-                return arg;
-
-            var type = semanticModel.GetTypeInfo(arg.Expression, cancellationToken).Type as INamedTypeSymbol;
-            if (type != null &&
-                string.Equals(HarmonySymbols.GetFullMetadataName(type), HarmonySymbols.MethodTypeEnum,
-                    StringComparison.Ordinal))
-                return arg;
-        }
 
         return null;
     }

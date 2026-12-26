@@ -9,6 +9,7 @@ using HarmonyAnalyzer.CodeFixes;
 using HarmonyAnalyzer.Tests.Helpers;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Completion;
+using Microsoft.CodeAnalysis.Options;
 using Microsoft.CodeAnalysis.Tags;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
@@ -57,6 +58,23 @@ public class CompletionProviderTests
                                                     }
                                                 }
                                                 """;
+
+    private static readonly ConstructorInfo CompletionContextConstructor =
+        typeof(CompletionContext)
+            .GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .SingleOrDefault(static constructor =>
+            {
+                var parameters = constructor.GetParameters();
+                return parameters.Length == 7 &&
+                       parameters[0].ParameterType == typeof(CompletionProvider) &&
+                       parameters[1].ParameterType == typeof(Document) &&
+                       parameters[2].ParameterType == typeof(int) &&
+                       parameters[3].ParameterType == typeof(TextSpan) &&
+                       parameters[4].ParameterType == typeof(CompletionTrigger) &&
+                       parameters[5].ParameterType == typeof(OptionSet) &&
+                       parameters[6].ParameterType == typeof(CancellationToken);
+            }) ?? throw new InvalidOperationException(
+            "Unable to find a compatible Roslyn CompletionContext constructor.");
 
     [Fact]
     public async Task SourceTargetClass_SuggestsPublicAndPrivateMethods_ExcludesSpecialAndCompilerGenerated()
@@ -645,42 +663,16 @@ public class CompletionProviderTests
         int position,
         Workspace workspace)
     {
-        var ctors = typeof(CompletionContext).GetConstructors(BindingFlags.Instance | BindingFlags.Public |
-                                                              BindingFlags.NonPublic);
-        foreach (var ctor in ctors)
-        {
-            var parameters = ctor.GetParameters();
-            var args = new object?[parameters.Length];
-            var matched = true;
-
-            for (var i = 0; i < parameters.Length; i++)
-            {
-                var pType = parameters[i].ParameterType;
-                if (pType == typeof(CompletionProvider))
-                    args[i] = provider;
-                else if (pType == typeof(Document))
-                    args[i] = document;
-                else if (pType == typeof(int))
-                    args[i] = position;
-                else if (pType == typeof(TextSpan))
-                    args[i] = new TextSpan(position, 0);
-                else if (pType == typeof(CompletionTrigger))
-                    args[i] = CompletionTrigger.Invoke;
-                else if (pType == typeof(CancellationToken))
-                    args[i] = CancellationToken.None;
-                else if (pType.Name == "OptionSet")
-                    args[i] = workspace.Options;
-                else if (pType.IsValueType)
-                    args[i] = Activator.CreateInstance(pType);
-                else
-                    args[i] = null;
-            }
-
-            if (matched)
-                return (CompletionContext)ctor.Invoke(args);
-        }
-
-        throw new InvalidOperationException("Unable to construct Roslyn CompletionContext.");
+        return (CompletionContext)CompletionContextConstructor.Invoke(
+        [
+            provider,
+            document,
+            position,
+            new TextSpan(position, 0),
+            CompletionTrigger.Invoke,
+            workspace.Options,
+            CancellationToken.None
+        ]);
     }
 
     private static ImmutableArray<CompletionItem> GetItemsFromContext(CompletionContext context)

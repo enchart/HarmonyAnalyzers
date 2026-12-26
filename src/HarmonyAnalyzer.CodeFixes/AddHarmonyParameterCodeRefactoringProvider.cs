@@ -35,10 +35,8 @@ public sealed class AddHarmonyParameterCodeRefactoringProvider : CodeRefactoring
 
         var semanticModel =
             await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
-        if (semanticModel == null)
-            return;
 
-        if (semanticModel.GetDeclaredSymbol(methodDecl, context.CancellationToken) is not { } methodSymbol)
+        if (semanticModel?.GetDeclaredSymbol(methodDecl, context.CancellationToken) is not { } methodSymbol)
             return;
 
         var patchInfo = HarmonyPatchResolver.AnalyzePatchMethod(
@@ -46,8 +44,7 @@ public sealed class AddHarmonyParameterCodeRefactoringProvider : CodeRefactoring
             semanticModel.Compilation,
             context.CancellationToken);
 
-        if (patchInfo == null ||
-            patchInfo.Kind is not (PatchKind.Prefix or PatchKind.Postfix or PatchKind.Finalizer) ||
+        if (patchInfo is not { Kind: PatchKind.Prefix or PatchKind.Postfix or PatchKind.Finalizer } ||
             patchInfo.Target.Status != TargetResolutionStatus.Resolved ||
             patchInfo.Target.Method == null ||
             patchInfo.Target.TargetType == null)
@@ -184,7 +181,7 @@ public sealed class AddHarmonyParameterCodeRefactoringProvider : CodeRefactoring
     {
         if (!string.IsNullOrEmpty(requiredNamespace) &&
             typeDisplay.StartsWith(requiredNamespace + ".", StringComparison.Ordinal))
-            return typeDisplay.Substring(requiredNamespace!.Length + 1);
+            return typeDisplay[(requiredNamespace!.Length + 1)..];
 
         return typeDisplay;
     }
@@ -200,17 +197,12 @@ public sealed class AddHarmonyParameterCodeRefactoringProvider : CodeRefactoring
             return document;
 
         var paramList = methodDecl.ParameterList;
-        var currentParams = paramList.Parameters;
-
-        foreach (var spec in parameters)
-        {
-            var newParam = SyntaxFactory.ParseParameterList($"({spec.RefPrefix}{spec.ShortType} {spec.Name})")
-                .Parameters[0];
-
-            currentParams = currentParams.Count == 0
+        var currentParams = parameters.Select(spec => SyntaxFactory
+                .ParseParameterList($"({spec.RefPrefix}{spec.ShortType} {spec.Name})")
+                .Parameters[0])
+            .Aggregate(paramList.Parameters, (current, newParam) => current.Count == 0
                 ? SyntaxFactory.SingletonSeparatedList(newParam)
-                : currentParams.Add(newParam.WithLeadingTrivia(SyntaxFactory.Space));
-        }
+                : current.Add(newParam.WithLeadingTrivia(SyntaxFactory.Space)));
 
         var updatedParamList = paramList.WithParameters(currentParams);
         var newRoot = root.ReplaceNode(paramList, updatedParamList);
@@ -221,11 +213,8 @@ public sealed class AddHarmonyParameterCodeRefactoringProvider : CodeRefactoring
         HashSet<string>? addedNamespaces = null;
         SyntaxTrivia endOfLine = default;
 
-        foreach (var spec in parameters)
+        foreach (var spec in parameters.Where(spec => !string.IsNullOrEmpty(spec.RequiredNamespace)))
         {
-            if (string.IsNullOrEmpty(spec.RequiredNamespace))
-                continue;
-
             addedNamespaces ??= new HashSet<string>(StringComparer.Ordinal);
             if (!addedNamespaces.Add(spec.RequiredNamespace!))
                 continue;

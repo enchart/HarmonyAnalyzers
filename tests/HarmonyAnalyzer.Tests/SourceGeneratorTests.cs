@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -517,9 +518,9 @@ public class SourceGeneratorTests(ITestOutputHelper output)
         }
 
         output.WriteLine(
-            $"Generator (ms): cold={genTimes[0]:F2}, warm=[{string.Join(", ", genTimes.Skip(1).Select(t => t.ToString("F2")))}], warmAvg={genTimes.Skip(1).Average():F2}");
+            $"Generator (ms): cold={genTimes[0]:F2}, warm=[{string.Join(", ", genTimes.Skip(1).Select(t => t.ToString("F2", CultureInfo.InvariantCulture)))}], warmAvg={genTimes.Skip(1).Average():F2}");
         output.WriteLine(
-            $"Analyzer  (ms): cold={anaTimes[0]:F2}, warm=[{string.Join(", ", anaTimes.Skip(1).Select(t => t.ToString("F2")))}], warmAvg={anaTimes.Skip(1).Average():F2}");
+            $"Analyzer  (ms): cold={anaTimes[0]:F2}, warm=[{string.Join(", ", anaTimes.Skip(1).Select(t => t.ToString("F2", CultureInfo.InvariantCulture)))}], warmAvg={anaTimes.Skip(1).Average():F2}");
     }
 
     [Fact]

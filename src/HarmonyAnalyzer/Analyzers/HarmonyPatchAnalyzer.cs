@@ -131,8 +131,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
 
         var classInfo = HarmonyPatchResolver.AnalyzePatchClass(namedType, compilation, context.CancellationToken);
 
-        if (namedType.TypeKind == TypeKind.Class &&
-            !namedType.IsAbstract &&
+        if (namedType is { TypeKind: TypeKind.Class, IsAbstract: false } &&
             classInfo is
             {
                 HasHarmonyPatchAttribute: false, ShouldSkipAllValidation: false, HasAnyPatchMemberForHarm008: true
@@ -141,11 +140,10 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             !HarmonySymbols.HasAttribute(namedType, HarmonySymbols.HarmonyPatchAllAttribute))
         {
             var classLocation = GetClassIdentifierLocation(namedType, classInfo, context);
-            if (classLocation != null)
-                context.ReportDiagnostic(Diagnostic.Create(
-                    DiagnosticDescriptors.MissingHarmonyPatchAttribute,
-                    classLocation,
-                    namedType.Name));
+            context.ReportDiagnostic(Diagnostic.Create(
+                DiagnosticDescriptors.MissingHarmonyPatchAttribute,
+                classLocation,
+                namedType.Name));
         }
 
         if (!classInfo.ShouldSkipAllValidation)
@@ -268,41 +266,46 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
                 {
                     var targetTypeName =
                         target.TargetType?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) ?? "?";
-                    if (target.MismatchKind == MethodTypeMismatchKind.PropertyWithoutMethodType)
+                    switch (target.MismatchKind)
                     {
-                        var loc = GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
-                        var suggestion = (target.PropertyHasGetter, target.PropertyHasSetter) switch
+                        case MethodTypeMismatchKind.PropertyWithoutMethodType:
                         {
-                            (true, true) => "MethodType.Getter or MethodType.Setter",
-                            (true, false) => "MethodType.Getter",
-                            (false, true) => "MethodType.Setter",
-                            _ => "MethodType.Getter or MethodType.Setter"
-                        };
-                        var props = ImmutableDictionary.CreateBuilder<string, string?>();
-                        props.Add(DiagnosticPropertyKeys.MismatchKind,
-                            DiagnosticPropertyKeys.MismatchPropertyWithoutMethodType);
-                        props.Add(DiagnosticPropertyKeys.HasGetter, target.PropertyHasGetter ? "true" : "false");
-                        props.Add(DiagnosticPropertyKeys.HasSetter, target.PropertyHasSetter ? "true" : "false");
-                        context.ReportDiagnostic(Diagnostic.Create(
-                            DiagnosticDescriptors.MethodTypeMismatch,
-                            loc,
-                            props.ToImmutable(),
-                            $"'{target.MemberDisplayName}' is a property on type '{targetTypeName}'; specify {suggestion}"));
-                    }
-                    else if (target.MismatchKind == MethodTypeMismatchKind.MethodWithPropertyMethodType)
-                    {
-                        var loc = patchInfo.Spec.MethodTypeArgumentSyntax?.Expression.GetLocation()
-                                  ?? GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
-                        var methodTypeName = target.MethodType == HarmonyMethodType.Getter ? "Getter" : "Setter";
-                        var props = ImmutableDictionary.CreateBuilder<string, string?>();
-                        props.Add(DiagnosticPropertyKeys.MismatchKind,
-                            DiagnosticPropertyKeys.MismatchMethodWithPropertyMethodType);
-                        props.Add(DiagnosticPropertyKeys.MethodTypeName, methodTypeName);
-                        context.ReportDiagnostic(Diagnostic.Create(
-                            DiagnosticDescriptors.MethodTypeMismatch,
-                            loc,
-                            props.ToImmutable(),
-                            $"'{target.MemberDisplayName}' is a method on type '{targetTypeName}', not a property; remove MethodType.{methodTypeName}"));
+                            var loc = GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
+                            var suggestion = (target.PropertyHasGetter, target.PropertyHasSetter) switch
+                            {
+                                (true, true) => "MethodType.Getter or MethodType.Setter",
+                                (true, false) => "MethodType.Getter",
+                                (false, true) => "MethodType.Setter",
+                                _ => "MethodType.Getter or MethodType.Setter"
+                            };
+                            var props = ImmutableDictionary.CreateBuilder<string, string?>();
+                            props.Add(DiagnosticPropertyKeys.MismatchKind,
+                                DiagnosticPropertyKeys.MismatchPropertyWithoutMethodType);
+                            props.Add(DiagnosticPropertyKeys.HasGetter, target.PropertyHasGetter ? "true" : "false");
+                            props.Add(DiagnosticPropertyKeys.HasSetter, target.PropertyHasSetter ? "true" : "false");
+                            context.ReportDiagnostic(Diagnostic.Create(
+                                DiagnosticDescriptors.MethodTypeMismatch,
+                                loc,
+                                props.ToImmutable(),
+                                $"'{target.MemberDisplayName}' is a property on type '{targetTypeName}'; specify {suggestion}"));
+                            break;
+                        }
+                        case MethodTypeMismatchKind.MethodWithPropertyMethodType:
+                        {
+                            var loc = patchInfo.Spec.MethodTypeArgumentSyntax?.Expression.GetLocation()
+                                      ?? GetTargetDiagnosticLocation(patchInfo, methodIdLocation);
+                            var methodTypeName = target.MethodType == HarmonyMethodType.Getter ? "Getter" : "Setter";
+                            var props = ImmutableDictionary.CreateBuilder<string, string?>();
+                            props.Add(DiagnosticPropertyKeys.MismatchKind,
+                                DiagnosticPropertyKeys.MismatchMethodWithPropertyMethodType);
+                            props.Add(DiagnosticPropertyKeys.MethodTypeName, methodTypeName);
+                            context.ReportDiagnostic(Diagnostic.Create(
+                                DiagnosticDescriptors.MethodTypeMismatch,
+                                loc,
+                                props.ToImmutable(),
+                                $"'{target.MemberDisplayName}' is a method on type '{targetTypeName}', not a property; remove MethodType.{methodTypeName}"));
+                            break;
+                        }
                     }
 
                     continue;
@@ -451,15 +454,14 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             patchMethod.ReturnType.TypeKind == TypeKind.Error)
             return;
 
-        if (!HasMatchingPassThroughParameter(patchMethod, out var hasErrorParam) && !hasErrorParam)
-        {
-            var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
-            var patchRetDisplay = patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
-            context.ReportDiagnostic(Diagnostic.Create(
-                DiagnosticDescriptors.InvalidReturnType,
-                returnLoc,
-                $"Pass-through postfix method '{patchMethod.Name}' returning '{patchRetDisplay}' must have a matching by-value first parameter of type '{patchRetDisplay}'"));
-        }
+        if (HasMatchingPassThroughParameter(patchMethod, out var hasErrorParam) || hasErrorParam)
+            return;
+        var returnLoc = methodDecl != null ? methodDecl.ReturnType.GetLocation() : methodIdLocation;
+        var patchRetDisplay = patchMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+        context.ReportDiagnostic(Diagnostic.Create(
+            DiagnosticDescriptors.InvalidReturnType,
+            returnLoc,
+            $"Pass-through postfix method '{patchMethod.Name}' returning '{patchRetDisplay}' must have a matching by-value first parameter of type '{patchRetDisplay}'"));
     }
 
     private static bool HasMatchingPassThroughParameter(IMethodSymbol patchMethod, out bool hasErrorParam)
@@ -469,14 +471,11 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             return false;
 
         var firstParam = patchMethod.Parameters[0];
-        if (firstParam.Type.TypeKind == TypeKind.Error)
-        {
-            hasErrorParam = true;
-            return false;
-        }
-
-        return firstParam.RefKind == RefKind.None &&
-               SymbolEqualityComparer.Default.Equals(firstParam.Type, patchMethod.ReturnType);
+        if (firstParam.Type.TypeKind != TypeKind.Error)
+            return firstParam.RefKind == RefKind.None &&
+                   SymbolEqualityComparer.Default.Equals(firstParam.Type, patchMethod.ReturnType);
+        hasErrorParam = true;
+        return false;
     }
 
     private static bool IsTypeCompatibleBidirectional(Compilation compilation, ITypeSymbol typeA, ITypeSymbol typeB)
@@ -505,7 +504,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             return true;
 
         var ienumerableDef = compilation.GetSpecialType(SpecialType.System_Collections_Generic_IEnumerable_T);
-        if (ienumerableDef == null || ienumerableDef.TypeKind == TypeKind.Error)
+        if (ienumerableDef.TypeKind == TypeKind.Error)
             return true;
 
         var ienumerableMethodBase = ienumerableDef.Construct(methodBaseType);
@@ -578,7 +577,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             // Field injection: ___fieldName
             if (name.StartsWith("___", StringComparison.Ordinal) && name.Length > 3)
             {
-                var fieldName = name.Substring(3);
+                var fieldName = name[3..];
                 var field = HarmonyPatchResolver.FindField(targetMethod.DeclaringType, fieldName, compilation);
                 if (field == null)
                 {
@@ -691,8 +690,7 @@ public sealed class HarmonyPatchAnalyzer : DiagnosticAnalyzer
             case HarmonyMethodType.Normal:
             {
                 var method = target.Method;
-                if (method == null ||
-                    !method.CanBeReferencedByName ||
+                if (method is not { CanBeReferencedByName: true } ||
                     method.Symbol is not { MethodKind: MethodKind.Ordinary } methodSymbol)
                     return;
 

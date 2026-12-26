@@ -105,7 +105,7 @@ public class ExternalMetadataFallbackTests
         Assert.Equal(MetadataImportOptions.Public, comp.Options.MetadataImportOptions);
         var widgetType = comp.GetTypeByMetadataName("ExternalGame.TextWidget");
         Assert.NotNull(widgetType);
-        Assert.Empty(widgetType!.GetMembers("UpdateSubObjectPivot"));
+        Assert.Empty(widgetType.GetMembers("UpdateSubObjectPivot"));
         Assert.Empty(widgetType.GetMembers("InternalHelper"));
         Assert.Empty(widgetType.GetMembers("SecretProp"));
 

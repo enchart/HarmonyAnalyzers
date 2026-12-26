@@ -27,11 +27,15 @@ internal static class HarmonyPatchResolver
 
         List<string> categories = [];
         foreach (var attr in typeSymbol.GetAttributes())
-            if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyPatchCategoryAttribute) &&
-                attr.ConstructorArguments is [{ Value: string category } _] &&
-                !string.IsNullOrEmpty(category))
-                if (!categories.Contains(category, StringComparer.Ordinal))
-                    categories.Add(category);
+        {
+            if (!HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyPatchCategoryAttribute) ||
+                attr.ConstructorArguments is not [{ Value: string category }] ||
+                string.IsNullOrEmpty(category))
+                continue;
+
+            if (!categories.Contains(category, StringComparer.Ordinal))
+                categories.Add(category);
+        }
 
         var classSpec = new MergedPatchSpec();
         ApplyHarmonyPatchAttributes(typeSymbol, compilation, classSpec, cancellationToken);
@@ -430,9 +434,8 @@ internal static class HarmonyPatchResolver
         if (targetType.TypeKind != TypeKind.Interface)
             yield break;
 
-        foreach (var iface in targetType.AllInterfaces)
-            if (visited.Add(iface))
-                yield return iface;
+        foreach (var iface in targetType.AllInterfaces.Where(visited.Add))
+            yield return iface;
     }
 
     private static bool IsMethodTypeRequiringName(HarmonyMethodType methodType)
@@ -447,22 +450,17 @@ internal static class HarmonyPatchResolver
 
     private static bool HasExplicitBlankMethodName(MergedPatchSpec spec)
     {
-        return spec.MethodNameSpecified &&
-               spec.MethodName != null &&
+        return spec is { MethodNameSpecified: true, MethodName: not null } &&
                string.IsNullOrWhiteSpace(spec.MethodName) &&
                IsMethodTypeRequiringName(spec.MethodType);
     }
 
     private static bool HasRequiredMemberName(MergedPatchSpec spec)
     {
-        return spec.MethodType switch
-        {
-            HarmonyMethodType.Constructor => true,
-            HarmonyMethodType.StaticConstructor => true,
-            HarmonyMethodType.Getter => spec.MethodNameSpecified && !string.IsNullOrEmpty(spec.MethodName),
-            HarmonyMethodType.Setter => spec.MethodNameSpecified && !string.IsNullOrEmpty(spec.MethodName),
-            _ => spec.MethodNameSpecified && !string.IsNullOrEmpty(spec.MethodName)
-        };
+        if (spec.MethodType is HarmonyMethodType.Constructor or HarmonyMethodType.StaticConstructor)
+            return true;
+
+        return spec.MethodNameSpecified && !string.IsNullOrEmpty(spec.MethodName);
     }
 
     private static string GetMemberDisplayName(MergedPatchSpec spec)
@@ -506,11 +504,10 @@ internal static class HarmonyPatchResolver
                 return PatchKind.Finalizer;
             }
 
-            if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyReversePatchAttribute))
-            {
-                hasExplicitAttribute = true;
-                return PatchKind.ReversePatch;
-            }
+            if (!HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyReversePatchAttribute))
+                continue;
+            hasExplicitAttribute = true;
+            return PatchKind.ReversePatch;
         }
 
         if (allowConventionalName)
@@ -534,12 +531,13 @@ internal static class HarmonyPatchResolver
         var attributes = symbol.GetAttributes();
         var patchAttrCount = 0;
         foreach (var attr in attributes)
-            if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyPatchAttribute))
-            {
-                patchAttrCount++;
-                if (patchAttrCount >= 2)
-                    break;
-            }
+        {
+            if (!HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyPatchAttribute))
+                continue;
+            patchAttrCount++;
+            if (patchAttrCount >= 2)
+                break;
+        }
 
         if (patchAttrCount < 2)
             return ImmutableArray<DuplicatePatchMetadataInfo>.Empty;
@@ -609,11 +607,7 @@ internal static class HarmonyPatchResolver
                 }
             }
 
-            foreach (var named in attr.NamedArguments)
-            {
-                if (named.Value.Kind == TypedConstantKind.Error)
-                    continue;
-
+            foreach (var named in attr.NamedArguments.Where(named => named.Value.Kind != TypedConstantKind.Error))
                 switch (named.Key)
                 {
                     case "declaringType":
@@ -634,7 +628,6 @@ internal static class HarmonyPatchResolver
                             hasArgumentTypes = true;
                         break;
                 }
-            }
 
             if (hasDeclaringType && seenDeclaringType)
                 (duplicates ??= ImmutableArray.CreateBuilder<DuplicatePatchMetadataInfo>())
@@ -852,12 +845,11 @@ internal static class HarmonyPatchResolver
                 string.Equals(arg.NameColon.Name.Identifier.ValueText, parameterName, StringComparison.Ordinal))
                 return arg;
 
-        if (parameterIndex < argSyntaxes.Value.Count)
-        {
-            var positional = argSyntaxes.Value[parameterIndex];
-            if (positional.NameColon == null && positional.NameEquals == null)
-                return positional;
-        }
+        if (parameterIndex >= argSyntaxes.Value.Count)
+            return null;
+        var positional = argSyntaxes.Value[parameterIndex];
+        if (positional.NameColon == null && positional.NameEquals == null)
+            return positional;
 
         return null;
     }
@@ -1111,23 +1103,21 @@ internal static class HarmonyPatchResolver
 
                 if (spec.ArgumentTypes == null)
                 {
-                    if (levelProps.Count == 1)
-                    {
-                        var p = levelProps[0];
-                        var accessor = (isGetter ? p.GetMethod : p.SetMethod)!;
-                        return new ResolvedPatchTarget(
-                            TargetResolutionStatus.Resolved,
-                            targetType,
-                            isUnboundGeneric,
-                            ResolvedTargetMethod.FromSymbol(accessor, compilation, p.IsIndexer, p.Name),
-                            p,
-                            methodType,
-                            propName,
-                            isOverloaded);
-                    }
+                    if (levelProps.Count != 1)
+                        return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric,
+                            null, null, methodType, propName, true);
 
-                    return new ResolvedPatchTarget(TargetResolutionStatus.Ambiguous, targetType, isUnboundGeneric, null,
-                        null, methodType, propName, true);
+                    var p = levelProps[0];
+                    var accessor = (isGetter ? p.GetMethod : p.SetMethod)!;
+                    return new ResolvedPatchTarget(
+                        TargetResolutionStatus.Resolved,
+                        targetType,
+                        isUnboundGeneric,
+                        ResolvedTargetMethod.FromSymbol(accessor, compilation, p.IsIndexer, p.Name),
+                        p,
+                        methodType,
+                        propName,
+                        isOverloaded);
                 }
 
                 List<IPropertySymbol> sigMatches =
@@ -1363,11 +1353,10 @@ internal static class HarmonyPatchResolver
                             levelMethods.Add(ResolvedTargetMethod.FromSymbol(m, compilation));
                 }
 
-                if (levelMethods.Count > 0)
-                {
-                    rawTotalCandidates += levelMethods.Count;
-                    rawLevels.Add(levelMethods);
-                }
+                if (levelMethods.Count <= 0)
+                    continue;
+                rawTotalCandidates += levelMethods.Count;
+                rawLevels.Add(levelMethods);
             }
 
             if (rawLevels.Count > 0)
@@ -1453,11 +1442,12 @@ internal static class HarmonyPatchResolver
             }
             else
                 foreach (var member in current.GetMembers(propertyName))
-                    if (member is IPropertySymbol { IsIndexer: false } prop)
-                    {
-                        levelHasGetter |= prop.GetMethod != null;
-                        levelHasSetter |= prop.SetMethod != null;
-                    }
+                {
+                    if (member is not IPropertySymbol { IsIndexer: false } prop)
+                        continue;
+                    levelHasGetter |= prop.GetMethod != null;
+                    levelHasSetter |= prop.SetMethod != null;
+                }
 
             if (levelHasGetter || levelHasSetter)
             {
@@ -1633,15 +1623,19 @@ internal static class HarmonyPatchResolver
             if (member is IFieldSymbol field)
                 return ResolvedTargetField.FromSymbol(field);
 
-        if (RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation))
-            foreach (var current in EnumerateTypeHierarchy(searchType))
-                if (current is INamedTypeSymbol namedCurrent &&
-                    RawMetadataMemberResolver.IsExternalAssemblyType(namedCurrent, compilation))
-                {
-                    var rawField = RawMetadataMemberResolver.FindField(namedCurrent, fieldName, compilation);
-                    if (rawField != null)
-                        return rawField;
-                }
+        if (!RawMetadataMemberResolver.ShouldUseFallback(searchType, compilation))
+            return null;
+
+        foreach (var current in EnumerateTypeHierarchy(searchType))
+        {
+            if (current is not INamedTypeSymbol namedCurrent ||
+                !RawMetadataMemberResolver.IsExternalAssemblyType(namedCurrent, compilation))
+                continue;
+
+            var rawField = RawMetadataMemberResolver.FindField(namedCurrent, fieldName, compilation);
+            if (rawField != null)
+                return rawField;
+        }
 
         return null;
     }
@@ -1680,7 +1674,7 @@ internal static class HarmonyPatchResolver
 
         // 3. Positional __0, __1, ...
         if (patchParam.Name is ['_', '_', _, ..] &&
-            int.TryParse(patchParam.Name.Substring(2), out var posIndex) &&
+            int.TryParse(patchParam.Name[2..], out var posIndex) &&
             posIndex >= 0)
             return posIndex < targetMethod.Parameters.Length
                 ? targetMethod.Parameters[posIndex]
@@ -1697,7 +1691,7 @@ internal static class HarmonyPatchResolver
     {
         foreach (var attr in symbol.GetAttributes().Where(attr =>
                      HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyArgumentAttribute)))
-            if (attr.ConstructorArguments is [_, { Value: string newName } _] &&
+            if (attr.ConstructorArguments is [_, { Value: string newName }] &&
                 string.Equals(newName, aliasName, StringComparison.Ordinal))
             {
                 var first = attr.ConstructorArguments[0];
@@ -1830,17 +1824,17 @@ internal static class HarmonyPatchResolver
                 "runOriginal"));
         }
 
-        if (kind == PatchKind.Finalizer && !existingNames.Contains(HarmonySymbols.ExceptionParam))
-        {
-            ITypeSymbol? exceptionType = compilation.GetTypeByMetadataName("System.Exception");
-            candidates.Add(new AvailableParameterCandidate(
-                HarmonySymbols.ExceptionParam,
-                exceptionType,
-                RefKind.None,
-                "Exception",
-                "System",
-                "exception"));
-        }
+        if (kind != PatchKind.Finalizer || existingNames.Contains(HarmonySymbols.ExceptionParam))
+            return candidates.ToImmutable();
+
+        ITypeSymbol? exceptionType = compilation.GetTypeByMetadataName("System.Exception");
+        candidates.Add(new AvailableParameterCandidate(
+            HarmonySymbols.ExceptionParam,
+            exceptionType,
+            RefKind.None,
+            "Exception",
+            "System",
+            "exception"));
 
         return candidates.ToImmutable();
     }

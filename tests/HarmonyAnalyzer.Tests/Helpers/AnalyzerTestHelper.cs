@@ -57,15 +57,13 @@ public static class AnalyzerTestHelper
 
         using var ms = new MemoryStream();
         var emitResult = compilation.Emit(ms);
-        if (!emitResult.Success)
-        {
-            var errors = string.Join(Environment.NewLine,
-                emitResult.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
-            throw new InvalidOperationException(
-                $"Failed to compile external assembly '{assemblyName}':{Environment.NewLine}{errors}");
-        }
+        if (emitResult.Success)
+            return MetadataReference.CreateFromImage(ms.ToArray());
 
-        return MetadataReference.CreateFromImage(ms.ToArray());
+        var errors = string.Join(Environment.NewLine,
+            emitResult.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
+        throw new InvalidOperationException(
+            $"Failed to compile external assembly '{assemblyName}':{Environment.NewLine}{errors}");
     }
 
     public static CSharpCompilation CreateCompilation(
@@ -211,8 +209,7 @@ public static class AnalyzerTestHelper
         using (workspace)
         {
             List<CodeAction> actions = [];
-            var context =
-                new CodeRefactoringContext(document, span, action => actions.Add(action), CancellationToken.None);
+            var context = new CodeRefactoringContext(document, span, actions.Add, CancellationToken.None);
             await provider.ComputeRefactoringsAsync(context);
             return [.. actions];
         }
@@ -231,8 +228,7 @@ public static class AnalyzerTestHelper
         using (workspace)
         {
             List<CodeAction> actions = [];
-            var context =
-                new CodeRefactoringContext(document, span, action => actions.Add(action), CancellationToken.None);
+            var context = new CodeRefactoringContext(document, span, actions.Add, CancellationToken.None);
             await provider.ComputeRefactoringsAsync(context);
             if (actions.Count == 0)
                 throw new InvalidOperationException("No code refactorings registered at the specified span.");

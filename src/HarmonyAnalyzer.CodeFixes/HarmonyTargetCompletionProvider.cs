@@ -54,11 +54,19 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
                 out var contentEnd))
             return;
 
-        if (literal.Parent is not AttributeArgumentSyntax attrArg ||
-            attrArg.Parent is not AttributeArgumentListSyntax argList ||
-            argList.Parent is not AttributeSyntax attrSyntax ||
-            attrSyntax.Parent is not AttributeListSyntax attrList ||
-            attrList.Parent is not (TypeDeclarationSyntax or MethodDeclarationSyntax) ||
+        if (literal.Parent is not AttributeArgumentSyntax
+            {
+                Parent: AttributeArgumentListSyntax
+                {
+                    Parent: AttributeSyntax
+                    {
+                        Parent: AttributeListSyntax
+                        {
+                            Parent: TypeDeclarationSyntax or MethodDeclarationSyntax
+                        } attrList
+                    } attrSyntax
+                } argList
+            } attrArg ||
             !IsPotentialHarmonyPatchAttributeName(attrSyntax.Name))
             return;
 
@@ -130,10 +138,10 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (spec.MethodTypeSpecified && spec.MethodType == HarmonyMethodType.Getter && !candidate.HasGetter)
+                if (spec is { MethodTypeSpecified: true, MethodType: HarmonyMethodType.Getter } && !candidate.HasGetter)
                     continue;
 
-                if (spec.MethodTypeSpecified && spec.MethodType == HarmonyMethodType.Setter && !candidate.HasSetter)
+                if (spec is { MethodTypeSpecified: true, MethodType: HarmonyMethodType.Setter } && !candidate.HasSetter)
                     continue;
 
                 context.AddItem(CreateCompletionItem(candidate, !spec.MethodTypeSpecified));
@@ -227,21 +235,17 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
 
     private static bool HasClosingQuote(string text, int prefixLength)
     {
-        if (text.Length <= prefixLength || text[text.Length - 1] != '"')
+        if (text.Length <= prefixLength || text[^1] != '"')
             return false;
 
         // For regular (non-verbatim) string literals, an odd number of trailing backslashes escapes the quote.
-        if (prefixLength == 1)
-        {
-            var backslashes = 0;
-            for (var i = text.Length - 2; i >= prefixLength && text[i] == '\\'; i--)
-                backslashes++;
+        if (prefixLength != 1)
+            return true;
+        var backslashes = 0;
+        for (var i = text.Length - 2; i >= prefixLength && text[i] == '\\'; i--)
+            backslashes++;
 
-            if ((backslashes & 1) != 0)
-                return false;
-        }
-
-        return true;
+        return (backslashes & 1) == 0;
     }
 
     private static bool IsPotentialHarmonyPatchAttributeName(NameSyntax name)
@@ -309,19 +313,17 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
                 return false;
         }
 
-        if (symbolInfo.CandidateSymbols.Length > 0)
-        {
-            foreach (var candidate in symbolInfo.CandidateSymbols)
-                if (candidate is IMethodSymbol candidateCtor &&
-                    argIndex < candidateCtor.Parameters.Length &&
-                    candidateCtor.Parameters[argIndex].Type.SpecialType == SpecialType.System_String &&
-                    string.Equals(candidateCtor.Parameters[argIndex].Name, "methodName", StringComparison.Ordinal))
-                    return true;
+        if (symbolInfo.CandidateSymbols.Length <= 0)
+            return argIndex is 0 or 1;
 
-            return false;
-        }
+        foreach (var candidate in symbolInfo.CandidateSymbols)
+            if (candidate is IMethodSymbol candidateCtor &&
+                argIndex < candidateCtor.Parameters.Length &&
+                candidateCtor.Parameters[argIndex].Type.SpecialType == SpecialType.System_String &&
+                string.Equals(candidateCtor.Parameters[argIndex].Name, "methodName", StringComparison.Ordinal))
+                return true;
 
-        return argIndex is 0 or 1;
+        return false;
     }
 
     private static void ApplySyntacticFallbackFromAttribute(
@@ -330,7 +332,7 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
         MergedPatchSpec spec,
         CancellationToken cancellationToken)
     {
-        if (spec.DeclaringType != null && spec.MethodTypeSpecified)
+        if (spec is { DeclaringType: not null, MethodTypeSpecified: true })
             return;
 
         foreach (var arg in argList.Arguments)
@@ -342,22 +344,19 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
                     spec.DeclaringType = resolved;
             }
 
-            if (!spec.MethodTypeSpecified)
-            {
-                var exprType = semanticModel.GetTypeInfo(arg.Expression, cancellationToken).Type as INamedTypeSymbol;
-                if (exprType != null &&
-                    string.Equals(HarmonySymbols.GetFullMetadataName(exprType), HarmonySymbols.MethodTypeEnum,
-                        StringComparison.Ordinal))
-                {
-                    var constVal = semanticModel.GetConstantValue(arg.Expression, cancellationToken);
-                    if (constVal.HasValue && constVal.Value != null)
-                    {
-                        spec.MethodType =
-                            (HarmonyMethodType)Convert.ToInt32(constVal.Value, CultureInfo.InvariantCulture);
-                        spec.MethodTypeSpecified = true;
-                    }
-                }
-            }
+            if (spec.MethodTypeSpecified)
+                continue;
+            if (semanticModel.GetTypeInfo(arg.Expression, cancellationToken).Type is not INamedTypeSymbol exprType ||
+                !string.Equals(HarmonySymbols.GetFullMetadataName(exprType), HarmonySymbols.MethodTypeEnum,
+                    StringComparison.Ordinal))
+                continue;
+
+            var constVal = semanticModel.GetConstantValue(arg.Expression, cancellationToken);
+            if (constVal is not { HasValue: true, Value: not null })
+                continue;
+
+            spec.MethodType = (HarmonyMethodType)Convert.ToInt32(constVal.Value, CultureInfo.InvariantCulture);
+            spec.MethodTypeSpecified = true;
         }
     }
 
@@ -410,7 +409,6 @@ public sealed class HarmonyTargetCompletionProvider : CompletionProvider
             Accessibility.Internal => WellKnownTags.Internal,
             Accessibility.Protected => WellKnownTags.Protected,
             Accessibility.ProtectedOrInternal => WellKnownTags.Protected,
-            Accessibility.ProtectedAndInternal => WellKnownTags.Private,
             _ => WellKnownTags.Private
         };
     }

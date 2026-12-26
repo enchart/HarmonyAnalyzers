@@ -127,32 +127,29 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
                 EquatableArray<StaticPatchGroupModel>.Empty);
 
         // Try building static patch groups for all patch methods in this class.
-        if (TryBuildStaticGroups(classInfo, compilation, out var groups))
-        {
-            var canUsePartialHelper =
-                TryBuildPartialTypeHierarchy(typeSymbol, cancellationToken, out var partialHierarchy);
+        if (!TryBuildStaticGroups(classInfo, compilation, out var groups))
             return new PatchClassModel(
                 fullMetadataName,
                 fullyQualifiedName,
                 containingNamespace,
-                canUsePartialHelper ? PatchClassEmissionKind.StaticPartialHelper : PatchClassEmissionKind.Static,
+                PatchClassEmissionKind.DynamicDirect,
                 null,
                 EquatableArray<string>.Empty,
-                canUsePartialHelper ? partialHierarchy : EquatableArray<PartialTypeHeaderModel>.Empty,
+                EquatableArray<PartialTypeHeaderModel>.Empty,
                 categories,
-                new EquatableArray<StaticPatchGroupModel>(groups));
-        }
+                EquatableArray<StaticPatchGroupModel>.Empty);
 
+        var canUsePartialHelper = TryBuildPartialTypeHierarchy(typeSymbol, cancellationToken, out var partialHierarchy);
         return new PatchClassModel(
             fullMetadataName,
             fullyQualifiedName,
             containingNamespace,
-            PatchClassEmissionKind.DynamicDirect,
+            canUsePartialHelper ? PatchClassEmissionKind.StaticPartialHelper : PatchClassEmissionKind.Static,
             null,
             EquatableArray<string>.Empty,
-            EquatableArray<PartialTypeHeaderModel>.Empty,
+            canUsePartialHelper ? partialHierarchy : EquatableArray<PartialTypeHeaderModel>.Empty,
             categories,
-            EquatableArray<StaticPatchGroupModel>.Empty);
+            new EquatableArray<StaticPatchGroupModel>(groups));
     }
 
     private static bool TryBuildStaticGroups(
@@ -406,20 +403,20 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
 
         foreach (var attr in method.GetAttributes())
             if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyPriorityAttribute) &&
-                attr.ConstructorArguments is [{ Value: int prio } _])
+                attr.ConstructorArguments is [{ Value: int prio }])
             {
                 hasPriority = true;
                 priority = prio;
             }
             else if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyBeforeAttribute) &&
-                     attr.ConstructorArguments is [{ Kind: TypedConstantKind.Array } _])
+                     attr.ConstructorArguments is [{ Kind: TypedConstantKind.Array }])
             {
                 foreach (var item in attr.ConstructorArguments[0].Values)
                     if (item.Value is string id)
                         before.Add(id);
             }
             else if (HarmonySymbols.IsHarmonyAttribute(attr, HarmonySymbols.HarmonyAfterAttribute) &&
-                     attr.ConstructorArguments is [{ Kind: TypedConstantKind.Array } _])
+                     attr.ConstructorArguments is [{ Kind: TypedConstantKind.Array }])
                 foreach (var item in attr.ConstructorArguments[0].Values)
                     if (item.Value is string id)
                         after.Add(id);
@@ -543,10 +540,9 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
 
     private static void EmitPatchInvocation(StringBuilder sb, PatchClassModel model, int index, string indent)
     {
-        if (model.EmissionKind == PatchClassEmissionKind.StaticPartialHelper)
-            sb.AppendLine($"{indent}{model.FullyQualifiedName}.__ApplyGeneratedPatches(harmony);");
-        else
-            sb.AppendLine($"{indent}ApplyPatch_{index}(harmony);");
+        sb.AppendLine(model.EmissionKind == PatchClassEmissionKind.StaticPartialHelper
+            ? $"{indent}{model.FullyQualifiedName}.__ApplyGeneratedPatches(harmony);"
+            : $"{indent}ApplyPatch_{index}(harmony);");
     }
 
     private static void EmitPartialHelperType(StringBuilder sb, PatchClassModel model)
@@ -785,12 +781,13 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             }
 
             foreach (var syntaxRef in cursor.DeclaringSyntaxReferences)
-                if (syntaxRef.GetSyntax(cancellationToken) is not TypeDeclarationSyntax typeDecl ||
-                    !typeDecl.Modifiers.Any(SyntaxKind.PartialKeyword))
-                {
-                    hierarchy = EquatableArray<PartialTypeHeaderModel>.Empty;
-                    return false;
-                }
+            {
+                if (syntaxRef.GetSyntax(cancellationToken) is TypeDeclarationSyntax typeDecl &&
+                    typeDecl.Modifiers.Any(SyntaxKind.PartialKeyword))
+                    continue;
+                hierarchy = EquatableArray<PartialTypeHeaderModel>.Empty;
+                return false;
+            }
 
             var accessibility = cursor.DeclaredAccessibility switch
             {
@@ -813,7 +810,7 @@ public sealed class PatchAllSourceGenerator : IIncrementalGenerator
             headers.Add(new PartialTypeHeaderModel(
                 accessibility,
                 cursor.IsStatic,
-                cursor.TypeKind == TypeKind.Struct && cursor.IsReadOnly,
+                cursor is { TypeKind: TypeKind.Struct, IsReadOnly: true },
                 cursor.IsRefLikeType,
                 typeKeyword,
                 cursor.Name));
