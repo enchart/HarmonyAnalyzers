@@ -326,6 +326,80 @@ public class ExternalMetadataFallbackTests
     }
 
     [Fact]
+    public async Task ExplicitBlankGetterSetterMethodName_ReturnsHarm001NotFound()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class IndexerTarget
+                              {
+                                  public int this[int index]
+                                  {
+                                      get => index;
+                                      set { }
+                                  }
+                              }
+
+                              [HarmonyPatch(typeof(IndexerTarget), "", MethodType.Getter)]
+                              public static class BlankGetterPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(IndexerTarget), "", MethodType.Setter)]
+                              public static class BlankSetterPatch
+                              {
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        var harm001 = diags.Where(d => d.Id == "HARM001").ToList();
+        Assert.Equal(2, harm001.Count);
+    }
+
+    [Fact]
+    public async Task ExternalMixedPublicAndPrivateOverloads_SkipsRawMetadataFallback()
+    {
+        const string mixedLibSource = """
+                                      namespace ExternalMixed
+                                      {
+                                          public class MixedWidget
+                                          {
+                                              public MixedWidget() { }
+                                              private MixedWidget(int secretSeed) { }
+
+                                              public void Work() { }
+                                              private void Work(int secretArg) { }
+                                          }
+                                      }
+                                      """;
+
+        var extRef = AnalyzerTestHelper.CompileExternalAssembly(mixedLibSource, "ExternalMixed");
+
+        const string source = """
+                              using HarmonyLib;
+                              using ExternalMixed;
+
+                              [HarmonyPatch(typeof(MixedWidget), "Work", new[] { typeof(int) })]
+                              public static class PrivateMethodOverloadPatch
+                              {
+                                  static void Prefix(MixedWidget __instance, int secretArg) { }
+                              }
+
+                              [HarmonyPatch(typeof(MixedWidget), MethodType.Constructor, new[] { typeof(int) })]
+                              public static class PrivateCtorOverloadPatch
+                              {
+                                  static void Postfix(MixedWidget __instance, int secretSeed) { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source, additionalReferences: [extRef]);
+        var harm001 = diags.Where(d => d.Id == "HARM001").ToList();
+        Assert.Equal(2, harm001.Count);
+    }
+
+    [Fact]
     public async Task CodeRefactoring_InjectsInstanceResultAndRealNamedParamsFromExternalPrivateMethod()
     {
         var extRef = AnalyzerTestHelper.CompileExternalAssembly(CoreExternalLibSource, "ExternalGame");

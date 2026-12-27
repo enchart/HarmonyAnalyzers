@@ -941,4 +941,143 @@ public class AnalyzerValidationTests
         var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
         Assert.DoesNotContain(diags, d => d.Id == "HARM011");
     }
+
+    [Fact]
+    public async Task PointerArgumentVariation_MatchesMethodAndPropertySignatures()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public unsafe class PointerTarget
+                              {
+                                  public void Foo(int* value) { }
+                                  public void Foo(int value) { }
+                                  public int* Prop { get; set; }
+                              }
+
+                              [HarmonyPatch(typeof(PointerTarget), nameof(PointerTarget.Foo), new[] { typeof(int) }, new[] { ArgumentType.Pointer })]
+                              public static class PointedAtMatchingPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch]
+                              public unsafe static class PointerTypeMatchingPatch
+                              {
+                                  [HarmonyPatch(typeof(PointerTarget), nameof(PointerTarget.Foo), new[] { typeof(int*) }, new[] { ArgumentType.Pointer })]
+                                  [HarmonyPrefix]
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(PointerTarget), nameof(PointerTarget.Prop))]
+                              [HarmonyPatch(MethodType.Setter)]
+                              [HarmonyPatch(new[] { typeof(int) }, new[] { ArgumentType.Pointer })]
+                              public static class PointerPropertyPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(PointerTarget), nameof(PointerTarget.Foo), new[] { typeof(string) }, new[] { ArgumentType.Pointer })]
+                              public static class PointerMismatchPatch
+                              {
+                                  static void Prefix() { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        var errors = diags.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        var mismatch = Assert.Single(errors);
+        Assert.Equal("HARM001", mismatch.Id);
+    }
+
+    [Fact]
+    public async Task NamedArgumentTypesAndVariations_ResolveOverloads_AndUnresolvableSkipValidation()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class NamedArgTarget
+                              {
+                                  public void Compute(int value) { }
+                                  public void Compute(string value) { }
+                                  public void Update(int value) { }
+                                  public void Update(ref int value) { }
+                                  public void Single() { }
+                              }
+
+                              [HarmonyPatch(typeof(NamedArgTarget), nameof(NamedArgTarget.Compute), argumentTypes = new[] { typeof(string) })]
+                              public static class NamedArgumentTypesPatch
+                              {
+                                  static void Prefix(string value) { }
+                              }
+
+                              [HarmonyPatch(typeof(NamedArgTarget), nameof(NamedArgTarget.Update), argumentTypes = new[] { typeof(int) }, argumentVariations = new[] { ArgumentType.Ref })]
+                              public static class NamedArgumentVariationsPatch
+                              {
+                                  static void Prefix(ref int value) { }
+                              }
+
+                              [HarmonyPatch(typeof(NamedArgTarget), nameof(NamedArgTarget.Single), argumentTypes = null, argumentVariations = null)]
+                              public static class NullNamedArgumentsPatch
+                              {
+                                  static void Prefix() { }
+                              }
+
+                              [HarmonyPatch(typeof(NamedArgTarget), "MissingNamedTypes", argumentTypes = new[] { typeof(int), typeof(MissingType) })]
+                              public static class UnresolvableNamedArgumentTypesPatch
+                              {
+                                  static void Prefix(int unknown) { }
+                              }
+
+                              [HarmonyPatch(typeof(NamedArgTarget), "MissingNamedVariations", argumentTypes = new[] { typeof(int) }, argumentVariations = new[] { ArgumentType.Ref, (ArgumentType)MissingConstant })]
+                              public static class UnresolvableNamedArgumentVariationsPatch
+                              {
+                                  static void Prefix(int unknown) { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public async Task HarmonyArgument_IntegerIndexAndClassLevelAliases_ResolveOriginalParameters()
+    {
+        const string source = """
+                              using HarmonyLib;
+
+                              public class ArgumentTarget
+                              {
+                                  public void Run(string name, int value, bool flag) { }
+                              }
+
+                              [HarmonyPatch(typeof(ArgumentTarget), nameof(ArgumentTarget.Run))]
+                              public static class ParameterIndexPatch
+                              {
+                                  static void Prefix(
+                                      [HarmonyArgument(0)] string first,
+                                      [HarmonyArgument(1, "aliasedValue")] int aliasedValue)
+                                  {
+                                  }
+                              }
+
+                              [HarmonyPatch(typeof(ArgumentTarget), nameof(ArgumentTarget.Run))]
+                              public static class MethodIndexAliasPatch
+                              {
+                                  [HarmonyArgument(2, "renamedFlag")]
+                                  static void Prefix(bool renamedFlag) { }
+                              }
+
+                              [HarmonyPatch(typeof(ArgumentTarget), nameof(ArgumentTarget.Run))]
+                              [HarmonyArgument("name", "classAliasedName")]
+                              [HarmonyArgument(1, "classAliasedValue")]
+                              public static class ClassLevelAliasPatch
+                              {
+                                  static void Prefix(string classAliasedName, int classAliasedValue) { }
+                              }
+                              """;
+
+        var diags = await AnalyzerTestHelper.GetAnalyzerDiagnosticsAsync(source);
+        Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+    }
 }

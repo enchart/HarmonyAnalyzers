@@ -73,6 +73,9 @@ public static class HarmonyStubs
                                         [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
                                         public class HarmonyPatch : Attribute
                                         {
+                                            public Type[]? argumentTypes;
+                                            public ArgumentType[]? argumentVariations;
+
                                             public HarmonyPatch() { }
                                             public HarmonyPatch(Type declaringType) { }
                                             public HarmonyPatch(Type declaringType, Type[] argumentTypes) { }
